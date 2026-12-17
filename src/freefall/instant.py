@@ -54,6 +54,11 @@ _TASKY = re.compile(
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
 _POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
+# `open "X"` resolves apps and folders only: a page described in words ("the
+# span website", "the settings page") is a task for the model. The words count
+# only after another word, so "open Pages" still opens the app. Addresses are
+# the link fast path's call, not this one.
+_WEBBY = re.compile(r"\S\s(?:web\s?site|site|web\s?page|page|link|url)s?\b", re.I)
 # For trailing words (also app, folder and key below), match only the last
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
 _PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
@@ -212,7 +217,8 @@ def match(
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
-        rest = match_open[1]
+        # "open up youtube.com" is the phrasal verb: the address is the rest.
+        rest = re.sub(r"^up\s+", "", match_open[1], flags=re.I)
         quoted = _quoted(rest)
         if quoted is not None or not any(c.isspace() for c in rest):
             link = instant_link(quoted or rest)
@@ -276,7 +282,9 @@ def match(
         return Intent("type", text=body)
 
     if verb == "open" and rest:
-        name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
+        # "open up Safari" is the phrasal verb, not an app called "up Safari".
+        name = re.sub(r"^up\s+", "", rest, flags=re.I).strip()
+        name = re.sub(r"^(the|my)\s+", "", name, flags=re.I).strip()
         name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
         name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
         if (
@@ -286,6 +294,7 @@ def match(
             or not _OPEN_NAME.match(name)
             or _ARTICLE.match(name)
             or _TASKY.search(name)
+            or _WEBBY.search(name)
             or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
         ):
             return None

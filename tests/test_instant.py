@@ -78,6 +78,12 @@ from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connect
         ("open the Downloads folder", "open", dict(text="Downloads")),
         ("open System Settings", "open", dict(text="System Settings")),
         ("open ~/Projects", "open", dict(text="~/Projects")),
+        ("open up Safari", "open", dict(text="Safari")),
+        ("open up the Downloads folder", "open", dict(text="Downloads")),
+        ("open Pages", "open", dict(text="Pages")),
+        ("open Safari.app", "open", dict(text="Safari.app")),
+        ("open youtube.com", "open", dict(text="https://youtube.com")),
+        ("open up youtube.com", "open", dict(text="https://youtube.com")),
     ],
 )
 def test_grammar_matches(text, kind, extra):
@@ -93,6 +99,9 @@ def test_grammar_matches(text, kind, extra):
         "find the cheapest flight to Lisbon",
         "open settings and turn on dark mode",
         "open the file in Preview",
+        "open up span website",
+        "open the Upspan website",
+        "open up the settings page",
         "type a reply to Anna",
         "type thanks, see you then",
         "press the blue button",
