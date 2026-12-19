@@ -375,6 +375,8 @@ final class AppState: ObservableObject {
 
     let defaults: UserDefaults
     let overlay = OverlayController()
+    /// Hands-free voice on this Mac and its floating bar (HandsFreePill.swift).
+    lazy var handsFree = HandsFreeController(state: self, defaults: defaults)
     let brain = BrainProcess()
     /// Keychain read for the brain we start; `--self-test` reads nothing.
     var brainKeys: ([String]) -> [String: String] = { KeychainStore.keys(for: $0) }
@@ -1004,6 +1006,7 @@ final class AppState: ObservableObject {
         }
         s.events.say = { [weak self] text in
             self?.demoSaid = text
+            self?.handsFree.freefallSaid(text)  // its own voice is not a request
             self?.showAnswer(text)
         }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }

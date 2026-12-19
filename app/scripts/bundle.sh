@@ -98,6 +98,16 @@ sign() {
   if [ -n "$SIGN_KC" ]; then codesign --keychain "$SIGN_KC" "$@"; else codesign "$@"; fi
 }
 
+# FluidAudio (hands-free voice) does not compile against a beta Xcode's SDK
+# (its CoreAI backend follows the released API). When xcode-select points at a
+# beta and the Command Line Tools are here, build with those instead. An
+# explicit DEVELOPER_DIR always wins.
+CLT=/Library/Developer/CommandLineTools
+if [ -z "${DEVELOPER_DIR:-}" ] && xcode-select -p 2>/dev/null | grep -qi beta && [ -x "$CLT/usr/bin/swift" ]; then
+  export DEVELOPER_DIR="$CLT"
+  echo "    building with the Command Line Tools ($CLT): xcode-select points at a beta Xcode"
+fi
+
 echo "==> swift build -c $CONFIG (FreefallApp, FixtureApp, freefall-client)"
 swift build -c "$CONFIG" --product FreefallApp
 swift build -c "$CONFIG" --product FixtureApp

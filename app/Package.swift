@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.1
 // Freefall macOS client. Builds with Command Line Tools only (no Xcode):
 //   swift build && swift test
 import Foundation
@@ -46,6 +46,12 @@ let package = Package(
         .executable(name: "freefall-client", targets: ["freefall-client"]),
         .executable(name: "FixtureApp", targets: ["FixtureApp"]),
     ],
+    dependencies: [
+        // Hands-free voice on this Mac: FluidVoice's streaming Parakeet model,
+        // run by FluidAudio (Apache-2.0). No traits: speech-to-text and voice
+        // activity only, so no prebuilt binary, text-to-speech or diarizer.
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.7", traits: []),
+    ],
     targets: [
         // Pure Foundation: protocol, parser, mapping, event planning, kill switch.
         .target(name: "FreefallCore", swiftSettings: v5),
@@ -66,9 +72,16 @@ let package = Package(
                 .linkedFramework("ServiceManagement"),
             ]
         ),
+        // Hands-free listening (FluidAudio). Kept apart so the rest builds without it.
+        .target(
+            name: "FreefallVoice",
+            dependencies: [.product(name: "FluidAudio", package: "FluidAudio")],
+            swiftSettings: v5,
+            linkerSettings: [.linkedFramework("AVFoundation"), .linkedFramework("CoreML")]
+        ),
         .executableTarget(
             name: "FreefallApp",
-            dependencies: ["FreefallCore", "FreefallClient"],
+            dependencies: ["FreefallCore", "FreefallClient", "FreefallVoice"],
             swiftSettings: v5,
             linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security")]
         ),

@@ -28,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var openHotkey: Hotkey?
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
+    /// The floating Freefall bar: hands-free on and off (HandsFreePill.swift).
+    var handsFreePanel: HandsFreePanel?
     private var indicatorObserver: AnyCancellable?
     /// Built-in updates (design: src/freefall/update.py): nothing is asked until the user clicks
     /// "Check for Updates…" or turns on the daily check.
@@ -90,6 +92,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.overlay.model.visible = state.showBuddy
         state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
+        let bar = HandsFreePanel(controller: state.handsFree, state: state, defaults: state.defaults)
+        handsFreePanel = bar
+        state.handsFree.onShowPill = { [weak bar] show in show ? bar?.orderFrontRegardless() : bar?.orderOut(nil) }
+        if state.handsFree.showPill { bar.orderFrontRegardless() }
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening)
             .sink { [weak self] _ in
