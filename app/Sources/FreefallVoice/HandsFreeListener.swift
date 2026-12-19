@@ -50,6 +50,8 @@ public final class HandsFreeListener: @unchecked Sendable {
     public var onPartial: ((String) -> Void)?
     public var onUtterance: ((String) -> Void)?
     public var onLevel: ((Double) -> Void)?
+    /// The microphone stopped by itself (headphones came or went) and did not come back.
+    public var onFailed: ((Error) -> Void)?
 
     public private(set) var running = false
     /// Milliseconds of silence after speech before a sentence counts as finished.
@@ -71,6 +73,11 @@ public final class HandsFreeListener: @unchecked Sendable {
     private let pauseLock = NSLock()
 
     private var engine: AVAudioEngine?
+    private var changed: NSObjectProtocol?
+    /// Started and not stopped since; a reopen must not outlive a stop.
+    private var wanted = false
+    /// Apple's echo canceller is on the open microphone.
+    public private(set) var cancelsEcho = false
     private var asr: StreamingEouAsrManager?
     private var feeder: Task<Void, Never>?
     private var feed: AsyncStream<AVAudioPCMBuffer>.Continuation?
@@ -78,7 +85,15 @@ public final class HandsFreeListener: @unchecked Sendable {
     public init() {}
 
     /// Loads the model the first time (a second or two), then opens the microphone.
-    public func start() async throws {
+    /// `cancellingEcho`: with Apple's voice processing, which takes this Mac's own
+    /// sound out of the microphone. It also turns other apps down a little, so it
+    /// is for when Freefall speaks. Without it when this audio route refuses it.
+    @MainActor public func start(cancellingEcho: Bool = false) async throws {
+        wanted = true
+        try await begin(cancellingEcho: cancellingEcho)
+    }
+
+    @MainActor private func begin(cancellingEcho: Bool) async throws {
         guard !running else { return }
         guard HandsFreeModel.isInstalled else { throw HandsFreeError.modelMissing }
 
@@ -102,15 +117,26 @@ public final class HandsFreeListener: @unchecked Sendable {
             Task { try? await manager.rearm(keepTranscript: false) }
         }
 
+        if cancellingEcho {
+            do { return try open(manager, cancellingEcho: true) } catch {}
+        }
+        try open(manager, cancellingEcho: false)
+    }
+
+    private func open(_ manager: StreamingEouAsrManager, cancellingEcho: Bool) throws {
         let engine = AVAudioEngine()
         let input = engine.inputNode
+        if cancellingEcho {
+            try input.setVoiceProcessingEnabled(true)
+            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw HandsFreeError.noMicrophone }
 
         let (stream, continuation) = AsyncStream<AVAudioPCMBuffer>.makeStream(bufferingPolicy: .bufferingNewest(128))
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
             let level = buffer.rmsLevel()
-            if self?.paused != true, let copy = buffer.copied() { continuation.yield(copy) }
+            if self?.paused != true, let copy = buffer.firstChannel() ?? buffer.copied() { continuation.yield(copy) }
             DispatchQueue.main.async { self?.onLevel?(level) }
         }
         engine.prepare()
@@ -122,6 +148,13 @@ public final class HandsFreeListener: @unchecked Sendable {
             throw error
         }
         self.engine = engine
+        cancelsEcho = cancellingEcho
+        changed = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) {
+            [weak self, weak engine] _ in
+            // Turning voice processing on says this too; only a stopped engine needs a new one.
+            guard let self, let engine, self.engine === engine, !engine.isRunning else { return }
+            self.reopen()
+        }
         feed = continuation
         // One task feeds the model in order; the actor does the work off main.
         feeder = Task.detached(priority: .userInitiated) {
@@ -133,9 +166,28 @@ public final class HandsFreeListener: @unchecked Sendable {
         running = true
     }
 
+    /// The audio device changed under the microphone: open it again on the new one.
+    private func reopen() {
+        let echo = cancelsEcho
+        close()
+        Task { @MainActor [weak self] in
+            guard let self, self.wanted else { return }
+            do { try await self.begin(cancellingEcho: echo) } catch { self.onFailed?(error) }
+            if !self.wanted { self.close() }
+        }
+    }
+
     public func stop() {
+        wanted = false
+        close()
+    }
+
+    private func close() {
         guard running else { return }
         running = false
+        if let changed { NotificationCenter.default.removeObserver(changed) }
+        changed = nil
+        cancelsEcho = false
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
         engine = nil
@@ -165,6 +217,17 @@ extension AVAudioPCMBuffer {
         } else {
             return nil
         }
+        return out
+    }
+
+    /// The first channel alone, when there are several: voice processing gives
+    /// nine on a MacBook Pro and puts the processed voice first. nil for mono.
+    func firstChannel() -> AVAudioPCMBuffer? {
+        guard format.channelCount > 1, !format.isInterleaved, let src = floatChannelData,
+              let mono = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1),
+              let out = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: frameLength) else { return nil }
+        out.frameLength = frameLength
+        out.floatChannelData![0].update(from: src[0], count: Int(frameLength))
         return out
     }
 

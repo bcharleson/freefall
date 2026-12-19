@@ -52,6 +52,7 @@ final class HandsFreeController: ObservableObject {
     private let listener = HandsFreeListener()
     private var gate = WakeGate()
     private var awakeTimer: Timer?
+    private let otherAudio = OtherAudioWatch()
     private var busy: Bool { Self.busy(state.label) }
     private unowned let state: AppState
     private let defaults: UserDefaults
@@ -70,6 +71,17 @@ final class HandsFreeController: ObservableObject {
         }
         listener.onUtterance = { [weak self] text in self?.finished(text) }
         listener.onLevel = { [weak self] level in self?.level = level }
+        listener.onFailed = { [weak self] error in
+            self?.turnOff()
+            self?.phase = .failed(error.localizedDescription)
+        }
+        otherAudio.onChange = { [weak self] _ in self?.refreshAwake() }
+        // Spoken replies come back through the microphone: cancel them only while they are on.
+        state.$voiceOn.removeDuplicates().dropFirst().sink { [weak self] speaks in
+            guard let self, self.phase == .listening else { return }
+            self.listener.stop()
+            self.open(cancellingEcho: speaks)
+        }.store(in: &watch)
         // Push to talk owns the microphone's words while ⌃Space is held.
         state.$listening.removeDuplicates().sink { [weak self] held in
             self?.listener.paused = held
@@ -102,12 +114,24 @@ final class HandsFreeController: ObservableObject {
         }
         if state.live { state.endLive(notify: true) }
         if state.status != .connected && state.status != .connecting { state.connect() }
+        open(cancellingEcho: state.voiceOn)
+    }
+
+    private func open(cancellingEcho: Bool) {
         phase = .starting
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                try await self.listener.start()
-                if self.phase == .starting { self.phase = .listening; self.refreshAwake() } else { self.listener.stop() }
+                try await self.listener.start(cancellingEcho: cancellingEcho)
+                if self.phase == .starting {
+                    self.phase = .listening
+                    self.refreshAwake()
+                    // Spoken replies were switched while the microphone opened.
+                    if self.state.voiceOn != cancellingEcho {
+                        self.listener.stop()
+                        self.open(cancellingEcho: self.state.voiceOn)
+                    }
+                } else { self.listener.stop() }
             } catch {
                 self.phase = .failed(error.localizedDescription)
             }
@@ -152,8 +176,14 @@ final class HandsFreeController: ObservableObject {
         awakeTimer?.invalidate()
         awakeTimer = nil
         let now = CACurrentMediaTime()
+        if phase == .listening, needsWakeWord, gate.followUpOpen(now: now) {
+            otherAudio.start()
+            gate.otherAudio = otherAudio.playing
+        } else {
+            otherAudio.stop()
+        }
         awake = phase == .listening && gate.listening(now: now)
-        guard awake, let until = gate.awakeUntil(now: now), needsWakeWord else { return }
+        guard phase == .listening, needsWakeWord, let until = gate.nextClose(now: now) else { return }
         awakeTimer = Timer.scheduledTimer(withTimeInterval: until - now + 0.05, repeats: false) { [weak self] _ in self?.refreshAwake() }
     }
 }

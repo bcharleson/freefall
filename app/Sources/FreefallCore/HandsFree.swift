@@ -111,14 +111,29 @@ public struct WakeGate: Equatable {
     /// Off: every finished sentence is a request.
     public var needsWakeWord: Bool
     public var echo = EchoGuard()
+    /// Another app is playing sound: a follow-up then needs the name too, or
+    /// "Freefall, play that video" would hand the video the next 20 seconds.
+    public var otherAudio = false
     private var openUntil: Double?
+    /// The name was said on its own; what comes next is the request.
+    private var namedUntil: Double?
     /// The running task was asked for by voice: its end opens the follow-up window.
     private var asked = false
 
     public init(needsWakeWord: Bool = true) { self.needsWakeWord = needsWakeWord }
 
     /// When the window closes, for the bar; nil when it is closed.
-    public func awakeUntil(now: Double) -> Double? { openUntil.flatMap { now < $0 ? $0 : nil } }
+    public func awakeUntil(now: Double) -> Double? {
+        [namedUntil, otherAudio ? nil : openUntil].compactMap { $0 }.filter { now < $0 }.max()
+    }
+
+    /// When a window closes next, for a timer; nil when none is open.
+    public func nextClose(now: Double) -> Double? {
+        [namedUntil, openUntil].compactMap { $0 }.filter { now < $0 }.min()
+    }
+
+    /// A follow-up window is open, whether or not other sound holds it back.
+    public func followUpOpen(now: Double) -> Bool { openUntil.map { now < $0 } ?? false }
 
     /// Whether the next sentence is taken without the name.
     public func listening(now: Double) -> Bool { !needsWakeWord || awakeUntil(now: now) != nil }
@@ -136,11 +151,12 @@ public struct WakeGate: Equatable {
         if echo.repeats(HandsFree.normalized(heard), now: now) { return .ignore }
         guard named != nil || (listening(now: now) && !echo.speaking(now: now)) else { return .ignore }
         if named != nil, HandsFree.isFiller(words) {
-            open(for: Self.afterName, now: now)
+            namedUntil = now + Self.afterName
             return .awake
         }
         if HandsFree.isFiller(words) { return .ignore }
         asked = true
+        namedUntil = nil
         open(for: Self.followUp, now: now)
         return .request(text)
     }
@@ -156,6 +172,7 @@ public struct WakeGate: Equatable {
     /// Back to needing the name.
     public mutating func sleep() {
         openUntil = nil
+        namedUntil = nil
         asked = false
     }
 

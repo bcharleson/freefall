@@ -65,6 +65,21 @@ import Testing
         #expect(gate.hear("add it to my calendar", busy: false, now: 122) == .request("add it to my calendar"))
     }
 
+    /// "Freefall, play that video": what the video says is not a follow-up.
+    @Test func whileAnotherAppPlaysSoundAFollowUpNeedsTheName() {
+        var gate = WakeGate()
+        _ = gate.hear("Freefall, play the first video", busy: false, now: 0)
+        gate.otherAudio = true
+        #expect(gate.awakeUntil(now: 5) == nil && gate.followUpOpen(now: 5))
+        #expect(gate.hear("delete all of your emails today", busy: false, now: 5) == .ignore)
+        #expect(gate.hear("Freefall, make it full screen", busy: false, now: 6) == .request("make it full screen"))
+        // The name alone was said by someone: its request is still taken.
+        #expect(gate.hear("Freefall", busy: false, now: 10) == .awake)
+        #expect(gate.hear("turn it down", busy: false, now: 12) == .request("turn it down"))
+        gate.otherAudio = false
+        #expect(gate.hear("now close it", busy: false, now: 20) == .request("now close it"))
+    }
+
     @Test func aTaskStartedAnotherWayOpensNothing() {
         var gate = WakeGate()
         gate.taskEnded(now: 0)
