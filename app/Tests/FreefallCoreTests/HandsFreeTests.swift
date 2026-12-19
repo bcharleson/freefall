@@ -4,53 +4,124 @@ import Testing
 
 /// Hands-free voice: what one finished utterance becomes.
 @Suite struct HandsFreeTests {
-    @Test func aSentenceIsARequestAsSaid() {
-        #expect(HandsFree.classify("Open Safari and go to youtube.com") == .request("Open Safari and go to youtube.com"))
+    /// One sentence to a sleeping gate.
+    func hear(_ text: String, busy: Bool = false, needsWakeWord: Bool = true) -> HandsFree.Action {
+        var gate = WakeGate(needsWakeWord: needsWakeWord)
+        return gate.hear(text, busy: busy, now: 0)
     }
 
-    @Test func theWakeWordIsDroppedFromTheRequest() {
-        #expect(HandsFree.classify("Freefall, open Safari.") == .request("open Safari."))
-        #expect(HandsFree.classify("Hey Freefall open the Downloads folder") == .request("open the Downloads folder"))
-        // Only the whole word.
-        #expect(HandsFree.classify("Freefalling is a song") == .request("Freefalling is a song"))
-    }
+    // MARK: The wake word
 
-    @Test func stopWordsStopWhateverTheirPunctuation() {
-        for said in ["Stop.", "stop!", "Cancel", "Freefall, stop", "never mind", "Stop it."] {
-            #expect(HandsFree.classify(said) == .stop, "\(said)")
+    @Test func onlyWhatIsSaidToFreefallIsARequest() {
+        #expect(hear("Freefall, open Safari.") == .request("open Safari."))
+        #expect(hear("Hey Freefall open the Downloads folder") == .request("open the Downloads folder"))
+        #expect(hear("Freefall, \"hello\" in Notes") == .request("\"hello\" in Notes"))
+        for other in ["open Safari", "can you send me the notes from yesterday", "delete everything in the folder"] {
+            #expect(hear(other) == .ignore, "\(other)")
         }
-        // "stop" inside a request is a request.
-        #expect(HandsFree.classify("stop the music in Spotify") == .request("stop the music in Spotify"))
+    }
+
+    /// As FluidVoice's 160 ms Parakeet model wrote synthetic voices saying it.
+    @Test(arguments: [
+        ("freefall opens safari", "open safari"), ("free fall open safari", "open safari"),
+        ("pay freefall scroll down", "scroll down"), ("very freefall scroll down", "scroll down"),
+        ("a freefall scroll down", "scroll down"), ("hey freefall scrolled down", "scroll down"),
+        ("ok threefall what is on my screen", "what is on my screen"),
+    ])
+    func theNameIsHeardAsTheModelWritesIt(heard: String, request: String) {
+        #expect(hear(heard) == .request(request))
+    }
+
+    @Test(arguments: [
+        "i was reading about a free fall ride at the park", "a free fall ride at the park", "the free fall was scary",
+        "Freefalling is a song", "very free force field", "people open safari", "prices are in free fall", "",
+    ])
+    func talkAboutAFreeFallIsNotARequest(heard: String) {
+        #expect(hear(heard) == .ignore)
+    }
+
+    @Test func theNameAloneWaitsForTheRequest() {
+        var gate = WakeGate()
+        #expect(gate.hear("Hey Freefall", busy: false, now: 0) == .awake)
+        #expect(gate.hear("open mail", busy: false, now: 5) == .request("open mail"))
+        gate = WakeGate()
+        #expect(gate.hear("freefall", busy: false, now: 0) == .awake)
+        #expect(gate.hear("open mail", busy: false, now: 9) == .ignore)
+    }
+
+    @Test func aFollowUpNeedsNoNameForAWhile() {
+        var gate = WakeGate()
+        _ = gate.hear("Freefall, open Mail", busy: false, now: 0)
+        #expect(gate.hear("now open the first one", busy: false, now: 19) == .request("now open the first one"))
+        #expect(gate.hear("did you see the game", busy: false, now: 40) == .ignore)
+    }
+
+    @Test func theFollowUpCountsFromTheEndOfTheTaskAndItsReply() {
+        var gate = WakeGate()
+        _ = gate.hear("Freefall, book the flight", busy: false, now: 0)
+        #expect(gate.hear("what a day", busy: true, now: 60) == .ignore)  // a long task, the window closed
+        gate.echo.said("The flight is booked", now: 100)  // 4 words: until 102.6
+        gate.taskEnded(now: 100)
+        #expect(gate.hear("add it to my calendar", busy: false, now: 122) == .request("add it to my calendar"))
+    }
+
+    @Test func aTaskStartedAnotherWayOpensNothing() {
+        var gate = WakeGate()
+        gate.taskEnded(now: 0)
+        #expect(gate.hear("open mail", busy: false, now: 1) == .ignore)
+    }
+
+    @Test func withTheWakeWordOffEverySentenceIsARequest() {
+        #expect(hear("Open Safari and go to youtube.com", needsWakeWord: false) == .request("Open Safari and go to youtube.com"))
+        #expect(hear("Freefall, open Safari", needsWakeWord: false) == .request("open Safari"))
+        #expect(hear("stop the music in Spotify", needsWakeWord: false) == .request("stop the music in Spotify"))
+    }
+
+    // MARK: Stop, filler, its own voice
+
+    @Test func stopNeedsNoNameWhileATaskRuns() {
+        for said in ["Stop.", "stop!", "Cancel", "never mind", "Stop it.", "free force stop", "fall stop"] {
+            #expect(hear(said, busy: true) == .stop, "\(said)")
+        }
+        #expect(hear("Freefall, stop") == .stop)
+        #expect(hear("stop") == .ignore)  // nothing runs, and not said to it
+    }
+
+    @Test func stopEndsTheFollowUp() {
+        var gate = WakeGate()
+        _ = gate.hear("Freefall, open Mail", busy: false, now: 0)
+        #expect(gate.hear("stop", busy: true, now: 1) == .stop)
+        gate.taskEnded(now: 2)
+        #expect(gate.hear("so as I was saying", busy: false, now: 3) == .ignore)
     }
 
     @Test func fillerAndNoiseAreIgnored() {
-        for said in ["", "  ", "Um.", "uh", "Hmm?", "okay", "Thank you.", "a", "Freefall"] {
-            #expect(HandsFree.classify(said) == .ignore, "\(said)")
+        for said in ["", "  ", "Um.", "uh", "Hmm?", "okay", "Thank you.", "a"] {
+            #expect(hear(said, needsWakeWord: false) == .ignore, "\(said)")
         }
     }
 
-    @Test func nothingIsSentWhileFreefallIsSpeaking() {
-        var echo = EchoGuard()
-        echo.said("I opened Safari and loaded YouTube for you", now: 100)  // 8 words: about 4.2 s
-        #expect(echo.speaking(now: 102))
-        #expect(HandsFree.classify("open mail", echo: echo, now: 102) == .ignore)
-        #expect(!echo.speaking(now: 105))
-        #expect(HandsFree.classify("open mail", echo: echo, now: 105) == .request("open mail"))
+    @Test func whileFreefallSpeaksOnlyItsNameGetsThrough() {
+        var gate = WakeGate(needsWakeWord: false)
+        gate.echo.said("I opened Safari and loaded YouTube for you", now: 100)  // 8 words: about 4.2 s
+        #expect(gate.hear("open mail", busy: false, now: 102) == .ignore)
+        #expect(gate.hear("Freefall, open mail", busy: false, now: 102) == .request("open mail"))
+        #expect(gate.hear("open mail", busy: false, now: 105) == .request("open mail"))
     }
 
-    @Test func itsOwnReplyHeardLaterIsIgnoredButNewWordsAreNot() {
-        var echo = EchoGuard()
-        echo.said("Done. I opened Safari.", now: 0)
-        #expect(HandsFree.classify("I opened Safari", echo: echo, now: 6) == .ignore)
-        #expect(HandsFree.classify("now search for flights to Lisbon", echo: echo, now: 6) == .request("now search for flights to Lisbon"))
+    @Test func itsOwnReplyIsIgnoredEvenWithItsNameInIt() {
+        var gate = WakeGate(needsWakeWord: false)
+        gate.echo.said("Freefall opened Safari.", now: 0)
+        #expect(gate.hear("freefall opened safari", busy: false, now: 6) == .ignore)
+        #expect(gate.hear("now search for flights to Lisbon", busy: false, now: 6) == .request("now search for flights to Lisbon"))
         // Forgotten after a while.
-        #expect(HandsFree.classify("I opened Safari", echo: echo, now: 30) == .request("I opened Safari"))
+        #expect(gate.hear("freefall opened safari", busy: false, now: 30) == .request("open safari"))
     }
 
     @Test func stopStillWorksWhileFreefallIsSpeaking() {
-        var echo = EchoGuard()
-        echo.said("Working on it, this will take a moment", now: 0)
-        #expect(HandsFree.classify("stop", echo: echo, now: 1) == .stop)
+        var gate = WakeGate()
+        gate.echo.said("Working on it, this will take a moment", now: 0)
+        #expect(gate.hear("stop", busy: true, now: 1) == .stop)
     }
 
     @Test func longPartialsKeepTheirEnd() {

@@ -236,11 +236,14 @@ freefall notes remove Mail                                             # or: fre
 
 ## Hands-free voice (on this Mac)
 
-Hands-free listens all the time while it is on and acts when you finish a sentence, with no Live key: the words are heard on your Mac by the streaming Parakeet model that [FluidVoice](https://github.com/altic-dev/FluidVoice) downloads, run on the Neural Engine by [FluidAudio](https://github.com/FluidInference/FluidAudio). No audio leaves the computer; each finished sentence is sent to your planner like text typed in the box.
+Hands-free listens all the time while it is on and acts when you finish a sentence that starts with "Freefall", with no Live key: the words are heard on your Mac by the streaming Parakeet model that [FluidVoice](https://github.com/altic-dev/FluidVoice) downloads, run on the Neural Engine by [FluidAudio](https://github.com/FluidInference/FluidAudio). No audio leaves the computer; each finished sentence is sent to your planner like text typed in the box.
 
 - **Turn it on** with the microphone on the floating Freefall bar (top of the screen, drag it anywhere), or **Hands-free** in the popover. The bar shows what it hears, the mode it acts in (Drive, Background…) and a Stop button while a task runs. **Hide bar** in the popover takes it away.
-- **Say "stop"** (or "cancel") to stop the running task. "Freefall, …" in front of a request is fine; filler like "um" or "okay" is ignored.
-- **Its own voice.** With spoken replies on, nothing is sent while Freefall is talking, and a sentence that is mostly its last reply is dropped.
+- **Say "Freefall" first:** "Freefall, open Safari". Or say only "Freefall", wait for the bar to say it is listening, and go on within 8 seconds. Other talk is ignored and not shown.
+- **Follow-ups need no name** for 20 seconds after a request and after its task ends. Anything said in that time counts as a request, so say "stop" to end it early.
+- **Say "stop"** (or "cancel") to stop the running task, with or without the name.
+- **The wake word knows the name, not your voice.** Anyone in the room, or a video, can say "Freefall". Risky steps still ask on screen. To take every sentence as a request, untick **Only when I say "Freefall" first** in the popover.
+- **Its own voice.** With spoken replies on, only a sentence that starts with "Freefall" is sent while it is talking, and one that is mostly its last reply is dropped.
 - **The model.** Freefall reads `~/Library/Application Support/FluidAudio/Models/parakeet-eou-streaming/parakeet-eou-streaming/160ms` in place and never downloads or changes it. Pick the Parakeet realtime (EOU) model in FluidVoice once if it is not there.
 - Hands-free and Live are one at a time: turning Live on turns hands-free off. Push to talk (⌃Space) still works while hands-free is on.
 

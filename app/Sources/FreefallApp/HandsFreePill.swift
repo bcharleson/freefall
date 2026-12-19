@@ -6,8 +6,9 @@ import FreefallVoice
 import QuartzCore
 import SwiftUI
 
-/// Hands-free voice: always listening while on, on this Mac. Each finished
-/// sentence is sent like typed text (`AppState.ask`), "stop" stops. The words
+/// Hands-free voice: always listening while on, on this Mac. A sentence that
+/// starts with "Freefall" (WakeGate) is sent like typed text (`AppState.ask`),
+/// "stop" stops. The words
 /// are heard by FluidVoice's streaming Parakeet model (FreefallVoice); no audio
 /// leaves the computer, and no Live key (Gemini, OpenAI) is needed.
 final class HandsFreeController: ObservableObject {
@@ -30,14 +31,28 @@ final class HandsFreeController: ObservableObject {
         }
     }
 
+    /// Only sentences that start with "Freefall", and quick follow-ups, are requests.
+    @Published var needsWakeWord: Bool {
+        didSet {
+            defaults.set(needsWakeWord, forKey: Self.wakeWordKey)
+            gate.needsWakeWord = needsWakeWord
+            refreshAwake()
+        }
+    }
+    /// The next sentence is taken as a request, name or not.
+    @Published private(set) var awake = false
+
     var onShowPill: ((Bool) -> Void)?
+    static let wakeWordKey = "handsFreeNeedsWakeWord"
     static let pillKey = "handsFreePill"
 
     var on: Bool { phase == .starting || phase == .listening }
     var modelInstalled: Bool { HandsFreeModel.isInstalled }
 
     private let listener = HandsFreeListener()
-    private var echo = EchoGuard()
+    private var gate = WakeGate()
+    private var awakeTimer: Timer?
+    private var busy: Bool { Self.busy(state.label) }
     private unowned let state: AppState
     private let defaults: UserDefaults
     private var watch: Set<AnyCancellable> = []
@@ -46,13 +61,25 @@ final class HandsFreeController: ObservableObject {
         self.state = state
         self.defaults = defaults
         showPill = defaults.object(forKey: Self.pillKey) as? Bool ?? true
-        listener.onPartial = { [weak self] text in self?.heard = HandsFree.shown(text) }
+        needsWakeWord = defaults.object(forKey: Self.wakeWordKey) as? Bool ?? true
+        gate.needsWakeWord = needsWakeWord
+        // Talk that is not for Freefall is not shown either.
+        listener.onPartial = { [weak self] text in
+            guard let self else { return }
+            self.heard = self.awake || HandsFree.isAddressed(text) ? HandsFree.shown(text) : ""
+        }
         listener.onUtterance = { [weak self] text in self?.finished(text) }
         listener.onLevel = { [weak self] level in self?.level = level }
         // Push to talk owns the microphone's words while ⌃Space is held.
         state.$listening.removeDuplicates().sink { [weak self] held in
             self?.listener.paused = held
             if held { self?.heard = "" }
+        }.store(in: &watch)
+        // A task that ends leaves a moment for the next request without the name.
+        state.$label.map(Self.busy).removeDuplicates().dropFirst().sink { [weak self] busy in
+            guard let self, !busy, self.phase == .listening else { return }
+            self.gate.taskEnded(now: CACurrentMediaTime())
+            self.refreshAwake()
         }.store(in: &watch)
         // Live (Gemini or OpenAI) is the other always-on voice: one at a time.
         state.$live.removeDuplicates().sink { [weak self] live in
@@ -80,7 +107,7 @@ final class HandsFreeController: ObservableObject {
             guard let self else { return }
             do {
                 try await self.listener.start()
-                if self.phase == .starting { self.phase = .listening } else { self.listener.stop() }
+                if self.phase == .starting { self.phase = .listening; self.refreshAwake() } else { self.listener.stop() }
             } catch {
                 self.phase = .failed(error.localizedDescription)
             }
@@ -90,6 +117,8 @@ final class HandsFreeController: ObservableObject {
     func turnOff() {
         listener.stop()
         phase = .off
+        gate.sleep()
+        refreshAwake()
         heard = ""
         level = 0
     }
@@ -97,15 +126,15 @@ final class HandsFreeController: ObservableObject {
     /// A `say` line: spoken replies come back through the microphone.
     func freefallSaid(_ text: String) {
         guard state.voiceOn else { return }
-        echo.said(text, now: CACurrentMediaTime())
+        gate.echo.said(text, now: CACurrentMediaTime())
     }
 
     private func finished(_ text: String) {
         heard = ""
         guard phase == .listening, !state.listening else { return }
-        switch HandsFree.classify(text, echo: echo, now: CACurrentMediaTime()) {
-        case .ignore:
-            return
+        switch gate.hear(text, busy: busy, now: CACurrentMediaTime()) {
+        case .ignore, .awake:
+            break
         case .stop:
             lastSent = "Stopped"
             state.stop()
@@ -113,6 +142,19 @@ final class HandsFreeController: ObservableObject {
             lastSent = request
             state.ask(request)
         }
+        refreshAwake()
+    }
+
+    static func busy(_ label: BuddyState) -> Bool { [.thinking, .working, .waiting].contains(label) }
+
+    /// Shows whether the name is needed, and looks again when the window closes.
+    private func refreshAwake() {
+        awakeTimer?.invalidate()
+        awakeTimer = nil
+        let now = CACurrentMediaTime()
+        awake = phase == .listening && gate.listening(now: now)
+        guard awake, let until = gate.awakeUntil(now: now), needsWakeWord else { return }
+        awakeTimer = Timer.scheduledTimer(withTimeInterval: until - now + 0.05, repeats: false) { [weak self] _ in self?.refreshAwake() }
     }
 }
 
@@ -187,7 +229,7 @@ struct HandsFreePill: View {
     @ObservedObject var controller: HandsFreeController
     @ObservedObject var state: AppState
 
-    var busy: Bool { [.thinking, .working, .waiting].contains(state.label) }
+    var busy: Bool { HandsFreeController.busy(state.label) }
     var on: Bool { controller.on }
 
     var line: String {
@@ -203,7 +245,7 @@ struct HandsFreePill: View {
             if !controller.heard.isEmpty { return controller.heard }
             if busy { return working }
             if state.status != .connected { return "Connecting to the brain…" }
-            return "Listening. Say what to do"
+            return controller.awake ? "Listening. Say what to do" : "Say \"Freefall\" and what to do"
         }
     }
 
@@ -305,14 +347,29 @@ struct HandsFreeRow: View {
 
     var note: String {
         switch controller.phase {
-        case .off: return controller.modelInstalled ? "Talk any time; it acts when you finish" : "Needs FluidVoice's streaming model"
+        case .off: return controller.modelInstalled ? (controller.needsWakeWord ? "Say \"Freefall, …\" any time" : "Talk any time; it acts when you finish") : "Needs FluidVoice's streaming model"
         case .starting: return "Starting on this Mac…"
-        case .listening: return controller.heard.isEmpty ? "Listening on this Mac" : controller.heard
+        case .listening:
+            if !controller.heard.isEmpty { return controller.heard }
+            return controller.awake ? "Listening on this Mac" : "Waiting for \"Freefall\""
         case .failed(let why): return why
         }
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            main
+            if controller.on {
+                Toggle("Only when I say \"Freefall\" first", isOn: $controller.needsWakeWord)
+                    .toggleStyle(.checkbox).controlSize(.small)
+                    .font(T.caption).foregroundStyle(P.ink2)
+                    .padding(.leading, 14)
+                    .help("Off: every sentence this Mac hears is a request, including other people and videos")
+            }
+        }
+    }
+
+    var main: some View {
         HStack(spacing: 8) {
             Circle().fill(controller.on ? P.canopy : P.ink3).frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 1) {

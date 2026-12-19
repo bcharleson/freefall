@@ -10,7 +10,9 @@ public enum HandsFree {
         case request(String)
         /// Stop the running task (the same as the Stop button).
         case stop
-        /// Not a request: filler, noise, or Freefall hearing its own voice.
+        /// Only its name was said: the next sentence is the request.
+        case awake
+        /// Not a request: filler, noise, talk not meant for Freefall, or its own voice.
         case ignore
     }
 
@@ -29,30 +31,64 @@ public enum HandsFree {
         return String(kept).split(separator: " ").joined(separator: " ")
     }
 
-    /// The model writes "Freefall, open Safari" as said; the request is the rest.
-    static func withoutWakeWord(_ text: String) -> String {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["hey freefall", "ok freefall", "okay freefall", "freefall"] {
-            guard t.lowercased().hasPrefix(prefix) else { continue }
-            let rest = t.dropFirst(prefix.count)
-            // Only a whole word: "Freefalling" is not the wake word.
-            guard rest.first.map({ !$0.isLetter }) ?? true else { continue }
-            // Only what separates it from the request: "Freefall, open Safari." keeps its full stop.
-            return String(rest.drop { " ,.!?:;-".contains($0) || $0.isWhitespace })
+    // MARK: The wake word
+
+    /// The name as the streaming model writes it: "free fall" as often as "freefall".
+    static let names: [[String]] = [["freefall"], ["free", "fall"], ["freefalls"]]
+    /// Near misses it writes for a clear "Freefall". Not everyday words, and taken
+    /// only where a name belongs: first, or after a greeting.
+    static let nearNames: [[String]] = [["threefall"], ["three", "fall"], ["freeball"], ["freefor"], ["free", "force"]]
+    static let greetings: Set<String> = ["hey", "hay", "hi", "ok", "okay"]
+    /// What "Hey" turns into in front of the name ("pay freefall scroll down").
+    /// No "the", "this" or "in": "the free fall" is talk about one.
+    static let leadIns: Set<String> = greetings.union(["a", "pay", "play", "very", "they", "so", "um", "uh", "please"])
+    /// After the name these make it a thing, not someone being spoken to.
+    static let notAName: Set<String> = ["ride", "rides", "rider", "tower", "was", "were", "of"]
+    /// "Freefall, open Safari" is often heard as "freefall opens safari".
+    static let verbs = ["opens": "open", "opened": "open", "scrolls": "scroll", "scrolled": "scroll", "closes": "close",
+                        "closed": "close", "clicks": "click", "clicked": "click", "types": "type", "typed": "type",
+                        "plays": "play", "searches": "search", "shows": "show", "goes": "go", "switches": "switch"]
+
+    /// What was said to Freefall after its name, or nil when the name was not
+    /// said at the start. "" when only the name was said.
+    static func addressed(_ text: String) -> String? {
+        // Words with where they end, so the request keeps its own spelling.
+        var words: [(word: String, end: String.Index)] = []
+        var i = text.startIndex
+        while i < text.endIndex, words.count < 6 {
+            guard text[i].isLetter || text[i].isNumber else { i = text.index(after: i); continue }
+            var j = i
+            while j < text.endIndex, text[j].isLetter || text[j].isNumber || text[j] == "'" { j = text.index(after: j) }
+            words.append((text[i..<j].lowercased(), j))
+            i = j
         }
-        return t
+        let said = words.map(\.word)
+        func name(_ list: [[String]], at start: Int) -> Int? {
+            list.first { said.dropFirst(start).starts(with: $0) }.map { start + $0.count }
+        }
+        var end = name(names + nearNames, at: 0)
+        if end == nil, let first = said.first, leadIns.contains(first) {
+            end = name(greetings.contains(first) ? names + nearNames : names, at: 1)
+        }
+        guard let end else { return nil }
+        if end < said.count, notAName.contains(said[end]) { return nil }
+        let rest = String(text[words[end - 1].end...].drop { !$0.isLetter && !$0.isNumber && !"\"'“/~$".contains($0) })
+        guard end < said.count, let verb = verbs[said[end]] else { return rest }
+        return verb + rest.dropFirst(said[end].count)
     }
 
-    /// `echo`: what Freefall said out loud lately, so its own voice coming back
-    /// through the microphone is not sent as a request.
-    public static func classify(_ heard: String, echo: EchoGuard = EchoGuard(), now: Double = 0) -> Action {
-        let text = withoutWakeWord(heard)
-        let words = normalized(text)
-        if stopWords.contains(words) || words == "freefall stop" { return .stop }
-        if fillers.contains(words) || words.count < 3 { return .ignore }
-        if echo.isEcho(words, now: now) { return .ignore }
-        return .request(text)
+    /// For the bar: whether what is being heard is meant for Freefall.
+    public static func isAddressed(_ partial: String) -> Bool { addressed(partial) != nil }
+
+    /// "Stop", alone or as the end of a few words: "Freefall, stop" is heard as
+    /// "fall stop" and "free force stop". A wrong stop costs little, a missed one a lot.
+    static func isStop(_ words: String) -> Bool {
+        if stopWords.contains(words) { return true }
+        let list = words.split(separator: " ")
+        return list.count <= 4 && list.last == "stop"
     }
+
+    static func isFiller(_ words: String) -> Bool { fillers.contains(words) || words.count < 2 }
 
     /// The text the pill shows while it hears, cut to what fits.
     public static func shown(_ partial: String, limit: Int = 60) -> String {
@@ -60,6 +96,70 @@ public enum HandsFree {
         guard t.count > limit else { return t }
         return "…" + t.suffix(limit - 1)
     }
+}
+
+/// Who a sentence is for. With the wake word on, a sentence is a request only
+/// when it starts with "Freefall", or comes within a short while of one that
+/// did, so a video or someone else in the room does not drive the Mac by
+/// accident. It knows words, not voices: anyone who says the name is heard.
+public struct WakeGate: Equatable {
+    /// How long after a request, or after its task ends, the next one needs no name.
+    public static let followUp = 20.0
+    /// How long after the name alone the request may start.
+    public static let afterName = 8.0
+
+    /// Off: every finished sentence is a request.
+    public var needsWakeWord: Bool
+    public var echo = EchoGuard()
+    private var openUntil: Double?
+    /// The running task was asked for by voice: its end opens the follow-up window.
+    private var asked = false
+
+    public init(needsWakeWord: Bool = true) { self.needsWakeWord = needsWakeWord }
+
+    /// When the window closes, for the bar; nil when it is closed.
+    public func awakeUntil(now: Double) -> Double? { openUntil.flatMap { now < $0 ? $0 : nil } }
+
+    /// Whether the next sentence is taken without the name.
+    public func listening(now: Double) -> Bool { !needsWakeWord || awakeUntil(now: now) != nil }
+
+    /// One finished sentence. `busy`: a task is running.
+    public mutating func hear(_ heard: String, busy: Bool, now: Double) -> HandsFree.Action {
+        let named = HandsFree.addressed(heard)
+        let text = named ?? heard.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = HandsFree.normalized(text)
+        if HandsFree.isStop(words), busy || named != nil || listening(now: now) {
+            sleep()
+            return .stop
+        }
+        // Its own voice first: a reply can say "Freefall" too.
+        if echo.repeats(HandsFree.normalized(heard), now: now) { return .ignore }
+        guard named != nil || (listening(now: now) && !echo.speaking(now: now)) else { return .ignore }
+        if named != nil, HandsFree.isFiller(words) {
+            open(for: Self.afterName, now: now)
+            return .awake
+        }
+        if HandsFree.isFiller(words) { return .ignore }
+        asked = true
+        open(for: Self.followUp, now: now)
+        return .request(text)
+    }
+
+    /// The task ended: a follow-up needs no name for a while, counted from the
+    /// end of the spoken reply. Nothing opens for a task started another way.
+    public mutating func taskEnded(now: Double) {
+        guard asked else { return }
+        asked = false
+        open(for: Self.followUp, now: max(now, echo.spokenUntil ?? now))
+    }
+
+    /// Back to needing the name.
+    public mutating func sleep() {
+        openUntil = nil
+        asked = false
+    }
+
+    private mutating func open(for seconds: Double, now: Double) { openUntil = max(openUntil ?? 0, now + seconds) }
 }
 
 /// Freefall's spoken replies come back through the microphone. While a reply
@@ -93,17 +193,17 @@ public struct EchoGuard: Equatable {
     /// True while a reply is still being spoken.
     public func speaking(now: Double) -> Bool { lines.contains { now < $0.until } }
 
-    /// `words`: normalized. Echo when Freefall is still talking, or when most
-    /// of what was heard is in a recent reply.
-    public func isEcho(_ words: String, now: Double) -> Bool {
-        if speaking(now: now) { return true }
+    /// The estimated end of the last reply still being spoken or remembered.
+    var spokenUntil: Double? { lines.map(\.until).max() }
+
+    /// Most of `words` (normalized) is in a recent reply.
+    func repeats(_ words: String, now: Double) -> Bool {
         let heard = words.split(separator: " ").map(String.init)
         guard !heard.isEmpty else { return false }
-        for line in lines where now - line.at <= Self.memory {
+        return lines.contains { line in
+            guard now - line.at <= Self.memory else { return false }
             let said = Set(line.words)
-            let shared = heard.filter { said.contains($0) }.count
-            if Double(shared) / Double(heard.count) >= 0.7 { return true }
+            return Double(heard.filter { said.contains($0) }.count) / Double(heard.count) >= 0.7
         }
-        return false
     }
 }
