@@ -147,3 +147,18 @@ import Testing
         #expect(HandsFree.shown("short") == "short")
     }
 }
+
+@Suite struct WakeGateReasonTests {
+    @Test func saysWhyForTheLog() {
+        var g = WakeGate()
+        _ = g.hear("what a nice day", busy: false, now: 0)
+        #expect(g.why == "not addressed")
+        _ = g.hear("Freefall open Safari", busy: false, now: 1)
+        #expect(g.why == "named")
+        _ = g.hear("now open Notes", busy: false, now: 2)
+        #expect(g.why == "follow-up")
+        g.echo.said("I opened the Notes app for you", now: 3)
+        _ = g.hear("opened the notes app for you", busy: false, now: 4)
+        #expect(g.why == "own voice")
+    }
+}

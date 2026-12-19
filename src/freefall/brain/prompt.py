@@ -103,7 +103,8 @@ label X Y "text"                          (a short tag)
 erase @id | clear                         (remove a named drawing, or all)
 answer "text"                             (a written answer card: full detail, \\n for new lines, ## headings, 1. steps, - lists)
 - Just before a step the user should see coming (sending, deleting, a hard-to-find control), box or arrow its target with a 1-3 word label, then act.
-- When the user asks a question instead of giving a task, write the answer in full with answer "...", then done.
+- When the user talks to you or asks a question instead of giving a task, always reply on screen, then done; never finish with done alone. A reply of one or two sentences ("can you hear me?" -> "Yes, I can hear you."): say "...". A longer one: write it in full with answer "...".
+- When the reply is about something in the screenshot ("where is ...?", "what is this?", "do you see ...?"), show it in the same turn: say "...", then circle, box or arrow that thing, with a 1-3 word label when the shape takes one, then done.
 """
 
 _PROMPTS = {

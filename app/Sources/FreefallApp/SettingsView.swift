@@ -84,8 +84,8 @@ struct SettingsView: View {
                     }
                     Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
                 }
-                Toggle("Show the buddy", isOn: $state.showBuddy)
-                Toggle("Follow my cursor when idle", isOn: $state.followCursor)
+                LabeledContent("Freefall's cursor") { CursorPicker(state: state).frame(width: 220) }
+                Toggle("Follow my cursor when idle", isOn: $state.followCursor).disabled(state.buddy == .off)
             }
             Section(header: FormHeader("Drawing on screen")) {
                 Toggle(isOn: $state.drawingOn) {
@@ -112,6 +112,19 @@ struct SettingsView: View {
             startupSection
             safetySection
             brainSection
+            Section(header: FormHeader("Detailed log")) {
+                Toggle(isOn: $state.detailedLog) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Keep a detailed log on this Mac")
+                        Text("What you ask, what Freefall types, names of things on screen, every step and how long it took. No sound or pictures. Deleted after 30 days, never sent.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+                LabeledContent("Logs") {
+                    Button("Show in Finder") { NSWorkspace.shared.open(EventLog.defaultFolder) }
+                        .disabled(!FileManager.default.fileExists(atPath: EventLog.defaultFolder.path))
+                }
+            }
             Section(header: FormHeader("Setup")) {
                 LabeledContent("Onboarding") {
                     Button("Run onboarding again") { state.runOnboarding() }

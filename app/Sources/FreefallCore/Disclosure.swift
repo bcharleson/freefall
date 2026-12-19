@@ -322,7 +322,7 @@ public enum Disclosure {
     /// The line under it, next to the Private mode link.
     public static let privateModeHint = "Private mode sends only the windows of one app you pick."
 
-    /// The menu-bar line. While Freefall works on something (a task, push to
+    /// The line in the menu-bar icon's right-click menu. While Freefall works on something (a task, push to
     /// talk, Live): "Screen → OpenAI", "Safari → OpenAI, Google". While idle
     /// frames stay with the brain on this Mac until you ask: "Shared with
     /// OpenAI when you ask".

@@ -1135,7 +1135,14 @@ class Session:
             raise
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
-            self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
+            self.telemetry.event(
+                "task_start",
+                task_id=t.id,
+                mode=self.mode,
+                title=t.title[:300],
+                wall=round(time.time(), 3),  # `t` counts from the brain's start
+                provider=provider or self.cfg.provider,
+            )
         if user:
             self.user_tasks.add(t.id)
         self.stopped.discard(t.id)
@@ -1282,8 +1289,10 @@ class Session:
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             log(f"task {t.id} timeout: {message}")
+            self._log_cut_short("timeout")
             await self.emit("error", code="timeout", message=message)
         except asyncio.CancelledError:
+            self._log_cut_short("stopped")
             await self._cancelled_job(t)
             raise
         except AgentActing as exc:
@@ -1291,13 +1300,21 @@ class Session:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
             log(f"task {t.id} refused: {acting_code(exc)}")
+            self._log_cut_short("refused", acting_code(exc))
             await self.emit("error", code=acting_code(exc), message=str(exc))
         except Exception as exc:
+            self._log_cut_short("error", error_text(exc))
             await self.task_crashed(t, exc)
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
+
+    def _log_cut_short(self, status, error=None):
+        """The planner logs its own run_done; a run that never got there ends here."""
+        if self.telemetry:
+            with suppress(OSError):
+                self.telemetry.event("run_done", status=status, summary="", error=error)
 
     async def task_crashed(self, t, exc: Exception) -> None:
         """An unexpected exception ended the task: name it instead of a bare "Task failed"."""
@@ -1332,7 +1349,9 @@ class Session:
         if user:
             self.user_tasks.add(t.id)
         if self.telemetry:
-            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
+            self.telemetry.event(
+                "task_start", task_id=t.id, mode=self.mode, instant=intent.kind, wall=round(time.time(), 3)
+            )
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id

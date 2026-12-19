@@ -540,6 +540,7 @@ public final class ClientSession {
     }
 
     let talk = TalkAudio()
+    var replies = ReplyTracker()
     /// The kept recording (tests).
     var talkPCM: Data { talk.copy }
     var saidOnDeviceNotice = false
@@ -568,9 +569,8 @@ public final class ClientSession {
             return
         }
         events.log("push to talk: transcribed with Apple's on-device speech (\(e.message))")
-        if saidOnDeviceNotice {
-            overlay?.model.transcript(text)
-        } else {
+        // The user's own words are never drawn at the pointer: they would follow it.
+        if !saidOnDeviceNotice {
             saidOnDeviceNotice = true
             overlay?.model.say(SpeechFallback.notice)
         }
@@ -945,6 +945,7 @@ public final class ClientSession {
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                if let summary = replies.update(t) { say(summary) }
                 events.task(t)
             }
         case EventType.axQuery:
@@ -959,7 +960,7 @@ public final class ClientSession {
             }
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
-                if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }
+                if t.role != "user" { overlay?.model.say(t.text) }
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
@@ -1041,6 +1042,7 @@ public final class ClientSession {
 
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
+        replies.said()
         overlay?.model.say(text)
         if live == nil, !stopped { speaker?.speak(text) }
         events.say(text)
@@ -1192,6 +1194,7 @@ public final class ClientSession {
                     return
                 }
                 if let w = win { o.drawing.anchor(window: w.id, origin: w.origin) }
+                if spec.shape == .answer { self.replies.said() }
                 self.events.guide(GuideMark(kind: spec.shape.rawValue,
                                             point: spec.shape == .arrow || spec.shape == .line ? place.points.last : place.anchor,
                                             rect: place.rect, label: spec.text))

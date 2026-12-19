@@ -1351,6 +1351,18 @@ def cmd_replay(args) -> int:
     return 1 if incomplete else 0
 
 
+def cmd_report(args) -> int:
+    from . import report
+
+    folder = Path(args.runs).expanduser() if args.runs else report.APP_LOGS
+    if not folder.is_dir():
+        print(f"no logs in {folder}. Turn on Settings > General > Keep a detailed log on this Mac.", file=sys.stderr)
+        return 1
+    data = report.build(folder, days=args.days)
+    print(json.dumps(data, indent=2, ensure_ascii=False) if args.json else report.text(data))
+    return 0
+
+
 # ----------------------------------------------------------------------- bench
 def cmd_bench(args) -> int:
     if args.target == "live" and sys.platform == "win32":
@@ -1516,6 +1528,12 @@ def build_parser() -> argparse.ArgumentParser:
     rp = sub.add_parser("replay", help="print a recorded run (JSONL) with its timing table")
     rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")
     rp.set_defaults(func=cmd_replay)
+
+    rt = sub.add_parser("report", help="summarise recorded runs: success, latency, hands-free, what went wrong")
+    rt.add_argument("runs", nargs="?", help="folder of logs (default: the app's, ~/Library/Logs/Freefall/sessions)")
+    rt.add_argument("--days", type=float, default=7, help="only logs this recent (default 7; 0 = all)")
+    rt.add_argument("--json", action="store_true", help="machine-readable output")
+    rt.set_defaults(func=cmd_report)
 
     b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
     common(b)

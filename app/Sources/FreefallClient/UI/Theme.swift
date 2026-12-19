@@ -108,6 +108,13 @@ public enum Theme {
         public static let trailStep: Double = 0.022
         public static let maxTilt: Double = 40
         public static let pillGap: CGFloat = 22
+
+        /// The companion on screen (Settings > General, the popover, the bar's menu).
+        public enum Presence: String, CaseIterable, Sendable {
+            case off, small, regular
+            public var scale: CGFloat { self == .regular ? 1 : 0.55 }
+            public var title: String { self == .off ? "Off" : self == .small ? "Small" : "Regular" }
+        }
     }
 
     public enum Accessibility {

@@ -89,12 +89,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.behavior = .transient
         popover.delegate = self
 
-        state.overlay.model.visible = state.showBuddy
+        state.applyBuddy()
+        state.overlay.model.showsLabel = !state.handsFree.showPill
         state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
         let bar = HandsFreePanel(controller: state.handsFree, state: state, defaults: state.defaults)
         handsFreePanel = bar
-        state.handsFree.onShowPill = { [weak bar] show in show ? bar?.orderFrontRegardless() : bar?.orderOut(nil) }
+        state.handsFree.onShowPill = { [weak bar, weak state] show in
+            show ? bar?.orderFrontRegardless() : bar?.orderOut(nil)
+            state?.overlay.model.showsLabel = !show  // one place says what Freefall is doing
+        }
+        state.handsFree.openSettings = { [weak self] in self?.openSettingsWindow() }
         if state.handsFree.showPill { bar.orderFrontRegardless() }
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening)
@@ -332,24 +337,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         SecureFieldMask.restoreManualAccessibility()  // Electron apps and browsers go back as they were
     }
 
-    /// "Screen → OpenAI" next to the icon while frames stream, with the full
-    /// sentence as tooltip and accessibility label; the bare icon otherwise.
+    /// Only the icon, filled while Freefall works. Who gets what is the
+    /// tooltip, the accessibility label, and a line in the popover and the menu.
     func refreshIndicator() {
-        guard let item = statusItem, let b = item.button else { return }
+        guard let b = statusItem?.button else { return }
         let activity = state.menuBarActivity
         b.image = StatusIcon.image(running: activity.isActive)
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
         if state.status == .connected {
-            item.length = NSStatusItem.variableLength
-            b.imagePosition = .imageLeading
-            b.title = " " + state.menuBarTitle
             b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
             b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
         } else {
-            item.length = NSStatusItem.squareLength
-            b.title = ""
-            b.imagePosition = .imageOnly
             b.toolTip = "Freefall: hold \(state.companion.talk.display) to talk. Not sending anything."
             b.setAccessibilityLabel("Freefall\(word)")
         }
@@ -386,6 +385,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 back.target = u
                 m.addItem(back)
             }
+            m.addItem(.separator())
+        }
+        if state.status == .connected {
+            let sharing = NSMenuItem(title: state.menuBarTitle, action: nil, keyEquivalent: "")
+            sharing.isEnabled = false
+            m.addItem(sharing)
             m.addItem(.separator())
         }
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ",")

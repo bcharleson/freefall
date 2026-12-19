@@ -117,6 +117,8 @@ public struct WakeGate: Equatable {
     private var openUntil: Double?
     /// The name was said on its own; what comes next is the request.
     private var namedUntil: Double?
+    /// Why the last sentence was taken or left, for the log.
+    public private(set) var why = ""
     /// The running task was asked for by voice: its end opens the follow-up window.
     private var asked = false
 
@@ -145,16 +147,27 @@ public struct WakeGate: Equatable {
         let words = HandsFree.normalized(text)
         if HandsFree.isStop(words), busy || named != nil || listening(now: now) {
             sleep()
+            why = named != nil ? "named" : busy ? "busy" : "follow-up"
             return .stop
         }
         // Its own voice first: a reply can say "Freefall" too.
-        if echo.repeats(HandsFree.normalized(heard), now: now) { return .ignore }
-        guard named != nil || (listening(now: now) && !echo.speaking(now: now)) else { return .ignore }
+        if echo.repeats(HandsFree.normalized(heard), now: now) {
+            why = "own voice"
+            return .ignore
+        }
+        guard named != nil || (listening(now: now) && !echo.speaking(now: now)) else {
+            why = listening(now: now) ? "while speaking" : followUpOpen(now: now) ? "other sound playing" : "not addressed"
+            return .ignore
+        }
+        why = named != nil ? "named" : needsWakeWord ? "follow-up" : "no name needed"
         if named != nil, HandsFree.isFiller(words) {
             namedUntil = now + Self.afterName
             return .awake
         }
-        if HandsFree.isFiller(words) { return .ignore }
+        if HandsFree.isFiller(words) {
+            why = "filler"
+            return .ignore
+        }
         asked = true
         namedUntil = nil
         open(for: Self.followUp, now: now)

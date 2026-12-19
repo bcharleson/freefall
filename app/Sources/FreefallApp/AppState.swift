@@ -188,7 +188,14 @@ final class AppState: ObservableObject {
             session?.confirmCountdown = Double(countdown)
         }
     }
-    @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
+    /// The companion that flies to what Freefall works on: off, small or regular.
+    @Published var buddy: Theme.Buddy.Presence { didSet { defaults.set(buddy.rawValue, forKey: "buddy"); applyBuddy() } }
+
+    func applyBuddy() {
+        overlay.model.visible = buddy != .off
+        overlay.model.scale = buddy.scale
+    }
+
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
@@ -232,6 +239,20 @@ final class AppState: ObservableObject {
     @Published var needsDisclosure = false
     /// Shows the disclosure window (set by the app delegate).
     var showDisclosure: () -> Void = {}
+
+    /// Settings > General: what was asked, each step and its timing, in
+    /// ~/Library/Logs/Freefall/sessions on this Mac. Off until turned on.
+    @Published var detailedLog: Bool {
+        didSet {
+            defaults.set(detailedLog, forKey: "detailedLog")
+            guard detailedLog != oldValue else { return }
+            eventLog = detailedLog ? EventLog() : nil
+            requestClock = RequestClock()
+            brainSettingsChanged()  // the brain takes the folder when it starts
+        }
+    }
+    private var eventLog: EventLog?
+    private var requestClock = RequestClock()
 
     @Published var autoStartBrain: Bool { didSet { defaults.set(autoStartBrain, forKey: "autoStartBrain") } }
     /// Settings > Startup: check GitHub for a signed newer release once a day.
@@ -497,7 +518,9 @@ final class AppState: ObservableObject {
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
         countdown = min(10, max(1, storedCountdown))
-        showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
+        // Before the sizes it was one switch, "showBuddy".
+        buddy = Theme.Buddy.Presence(rawValue: d.string(forKey: "buddy") ?? "")
+            ?? (d.object(forKey: "showBuddy") as? Bool == false ? .off : .small)
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
@@ -512,6 +535,7 @@ final class AppState: ObservableObject {
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
+        detailedLog = d.bool(forKey: "detailedLog")  // off unless turned on
         voiceLocal = d.bool(forKey: "voiceLocal")
         voiceLanguage = d.string(forKey: "voiceLanguage") ?? ""
         // Answers are written on screen; speaking them is opt-in (off until turned on).
@@ -533,6 +557,7 @@ final class AppState: ObservableObject {
         }
         if talkMoved { talkMovedNote = SystemShortcuts.movedNote() }
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
+        eventLog = detailedLog ? EventLog() : nil
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
     }
@@ -552,7 +577,20 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var brainArguments: [String] {
+        BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments
+            + (detailedLog ? ["--runs-dir", EventLog.defaultFolder.path] : [])
+    }
+
+    // MARK: - Detailed log
+
+    func log(_ type: String, _ fields: [String: Any] = [:]) { eventLog?.write(type, fields) }
+
+    /// Timing of the request in hand (EventLog.swift); does nothing while the log is off.
+    func logMark(_ what: String) {
+        guard eventLog != nil, let e = requestClock.mark(what, now: CACurrentMediaTime()) else { return }
+        log(e.type, e.fields)
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -1006,10 +1044,14 @@ final class AppState: ObservableObject {
         }
         s.events.say = { [weak self] text in
             self?.demoSaid = text
+            self?.logMark("reply")
             self?.handsFree.freefallSaid(text)  // its own voice is not a request
             self?.showAnswer(text)
         }
-        s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        s.events.label = { [weak self] l in
+            self?.label = BuddyState(label: l.label)
+            if self?.label == .thinking { self?.logMark("thinking") }
+        }
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
@@ -1023,6 +1065,7 @@ final class AppState: ObservableObject {
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
             let n = CompanionNotice.error(code: e.code, message: e.message)
+            self?.handsFree.show(n.short)  // also when the companion is off
             if n.full != n.short { self?.showProblem(n.full) }
         }
         s.events.clock = { [weak self] c in self?.clock(c) }
@@ -1032,9 +1075,14 @@ final class AppState: ObservableObject {
     /// `replay`: History's "Replay in Dry-run". The title may have been written
     /// by the model or the Live model, so the brain starts it as a model task
     /// (origin "model") and it never becomes a remembered task or preference.
-    func ask(_ text: String, replay: Bool = false) {
+    /// `saidAt`: hands-free heard the last word then (CACurrentMediaTime).
+    func ask(_ text: String, replay: Bool = false, saidAt: Double? = nil) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        if eventLog != nil {
+            requestClock.begin(via: saidAt == nil ? "typed" : "hands-free", text: t, saidAt: saidAt, now: CACurrentMediaTime())
+                .forEach { log($0.type, $0.fields) }
+        }
         // Name a missing permission now, instead of sending a request no frame can follow.
         if let problem = checkReadiness(for: .typed) {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
@@ -1406,6 +1454,7 @@ final class AppState: ObservableObject {
     /// The companion says it in a few words (40 characters at most), the
     /// bubble next to it and the card say it in full.
     func notify(_ n: CompanionNotice, state: BuddyState) {
+        handsFree.show(n.short)
         overlay.model.set(state: state, text: n.short)
         overlay.model.say(n.full)
         showProblem(n.full)
@@ -1496,6 +1545,9 @@ final class AppState: ObservableObject {
     // MARK: - Task bookkeeping
 
     func taskUpdated(_ t: TaskUpdated) {
+        if eventLog != nil, t.startedByUser {
+            requestClock.task(t.task_id, state: t.state, title: t.title, now: CACurrentMediaTime()).forEach { log($0.type, $0.fields) }
+        }
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
         // Task ids restart with each brain session; this set is cleared on connect.
         if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),
@@ -1507,6 +1559,9 @@ final class AppState: ObservableObject {
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
+        if let cmd = CommandParser.parse(c.line)?.command {
+            if cmd.isMutating { logMark("action") } else if cmd.verb == "answer", out.ok { logMark("reply") }
+        }
         var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         TaskBook.record(s, session: brainSession, in: &tasks)

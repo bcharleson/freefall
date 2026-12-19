@@ -21,8 +21,13 @@ final class HandsFreeController: ObservableObject {
     /// What it is hearing right now (the model's partial transcript).
     @Published private(set) var heard = ""
     @Published private(set) var level: Double = 0
-    /// The last thing it sent, for the pill.
+    /// The request being worked on, so the bar shows it heard you; "" after it ends.
     @Published private(set) var lastSent = ""
+    /// What Freefall just said, shown in the bar long enough to read.
+    @Published private(set) var reply = ""
+    private var replyTimer: Timer?
+    /// When the sentence being heard began, and when its last new word came.
+    private var sentence: (began: Double, last: Double)?
     /// The floating Freefall bar.
     @Published var showPill: Bool {
         didSet {
@@ -43,6 +48,8 @@ final class HandsFreeController: ObservableObject {
     @Published private(set) var awake = false
 
     var onShowPill: ((Bool) -> Void)?
+    /// The bar's menu (set by the app delegate).
+    var openSettings: () -> Void = {}
     static let wakeWordKey = "handsFreeNeedsWakeWord"
     static let pillKey = "handsFreePill"
 
@@ -68,12 +75,17 @@ final class HandsFreeController: ObservableObject {
         listener.onPartial = { [weak self] text in
             guard let self else { return }
             self.heard = self.awake || HandsFree.isAddressed(text) ? HandsFree.shown(text) : ""
+            if !text.isEmpty {
+                let now = CACurrentMediaTime()
+                self.sentence = (self.sentence?.began ?? now, now)
+            }
         }
         listener.onUtterance = { [weak self] text in self?.finished(text) }
         listener.onLevel = { [weak self] level in self?.level = level }
         listener.onFailed = { [weak self] error in
             self?.turnOff()
             self?.phase = .failed(error.localizedDescription)
+            self?.state.log("mic_failed", ["error": error.localizedDescription])
         }
         otherAudio.onChange = { [weak self] _ in self?.refreshAwake() }
         // Spoken replies come back through the microphone: cancel them only while they are on.
@@ -89,7 +101,9 @@ final class HandsFreeController: ObservableObject {
         }.store(in: &watch)
         // A task that ends leaves a moment for the next request without the name.
         state.$label.map(Self.busy).removeDuplicates().dropFirst().sink { [weak self] busy in
-            guard let self, !busy, self.phase == .listening else { return }
+            guard let self, !busy else { return }
+            self.lastSent = ""
+            guard self.phase == .listening else { return }
             self.gate.taskEnded(now: CACurrentMediaTime())
             self.refreshAwake()
         }.store(in: &watch)
@@ -119,6 +133,7 @@ final class HandsFreeController: ObservableObject {
 
     private func open(cancellingEcho: Bool) {
         phase = .starting
+        let began = CACurrentMediaTime()
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -126,6 +141,8 @@ final class HandsFreeController: ObservableObject {
                 if self.phase == .starting {
                     self.phase = .listening
                     self.refreshAwake()
+                    self.state.log("mic_on", ["ms": Int((CACurrentMediaTime() - began) * 1000),
+                                              "echo_cancelled": self.listener.cancelsEcho, "wake_word": self.needsWakeWord])
                     // Spoken replies were switched while the microphone opened.
                     if self.state.voiceOn != cancellingEcho {
                         self.listener.stop()
@@ -134,40 +151,77 @@ final class HandsFreeController: ObservableObject {
                 } else { self.listener.stop() }
             } catch {
                 self.phase = .failed(error.localizedDescription)
+                self.state.log("mic_failed", ["error": error.localizedDescription])
             }
         }
     }
 
     func turnOff() {
+        if phase == .listening { state.log("mic_off") }
         listener.stop()
         phase = .off
         gate.sleep()
         refreshAwake()
         heard = ""
         level = 0
+        sentence = nil
     }
 
-    /// A `say` line: spoken replies come back through the microphone.
+    /// A `say` line: the bar shows it, and when spoken it comes back through the microphone.
     func freefallSaid(_ text: String) {
+        show(text)
         guard state.voiceOn else { return }
         gate.echo.said(text, now: CACurrentMediaTime())
     }
 
+    /// Words for the bar, as long as it takes to read them.
+    func show(_ text: String) {
+        reply = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        replyTimer?.invalidate()
+        replyTimer = Timer.scheduledTimer(withTimeInterval: Self.replyTime(reply), repeats: false) { [weak self] _ in self?.reply = "" }
+    }
+
     private func finished(_ text: String) {
         heard = ""
+        let now = CACurrentMediaTime()
+        let said = sentence
+        sentence = nil
         guard phase == .listening, !state.listening else { return }
-        switch gate.hear(text, busy: busy, now: CACurrentMediaTime()) {
+        let action = gate.hear(text, busy: busy, now: now)
+        log(action, said: said, now: now)
+        switch action {
         case .ignore, .awake:
             break
         case .stop:
-            lastSent = "Stopped"
             state.stop()
         case .request(let request):
             lastSent = request
-            state.ask(request)
+            reply = ""
+            state.ask(request, saidAt: said?.last ?? now)
         }
         refreshAwake()
     }
+
+    /// What was decided and how long the pause before it was. The words are
+    /// logged with the request itself (AppState.ask); what was not for
+    /// Freefall leaves only the decision, never the words.
+    private func log(_ action: HandsFree.Action, said: (began: Double, last: Double)?, now: Double) {
+        let name = switch action {
+        case .ignore: "ignore"
+        case .awake: "awake"
+        case .stop: "stop"
+        case .request: "request"
+        }
+        var fields: [String: Any] = ["action": name, "why": gate.why]
+        if let said {
+            fields["wait_ms"] = Int((now - said.last) * 1000)
+            fields["speech_ms"] = Int((said.last - said.began) * 1000)
+        }
+        state.log("heard", fields)
+    }
+
+    /// Seconds a reply stays in the bar.
+    static func replyTime(_ text: String) -> Double { min(16, 4 + 0.3 * Double(text.split(separator: " ").count)) }
 
     static func busy(_ label: BuddyState) -> Bool { [.thinking, .working, .waiting].contains(label) }
 
@@ -195,7 +249,10 @@ final class HandsFreeController: ObservableObject {
 /// Screen capture already leaves out Freefall's own windows (Capture.swift),
 /// so the model never sees it.
 final class HandsFreePanel: NSPanel {
-    static let size = NSSize(width: 360, height: 60)
+    static let pill = NSSize(width: 352, height: 48)
+    /// Clear space for the capsule's shadow: cut short, it shows as a box around the bar.
+    static let margin = NSEdgeInsets(top: 14, left: 20, bottom: 24, right: 20)
+    static let size = NSSize(width: pill.width + margin.left + margin.right, height: pill.height + margin.top + margin.bottom)
     static let originKey = "handsFreePillOrigin"
     private var moved: NSObjectProtocol?
     private let defaults: UserDefaults
@@ -218,22 +275,27 @@ final class HandsFreePanel: NSPanel {
         moved = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: self, queue: .main) {
             [weak self] _ in
             guard let self else { return }
-            self.defaults.set(NSStringFromPoint(self.frame.origin), forKey: Self.originKey)
+            self.defaults.set(NSStringFromPoint(Self.saved(window: self.frame.origin)), forKey: Self.originKey)
         }
     }
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
+    /// The stored point is 4, 6 below and left of the capsule, whatever the
+    /// margin: the first version of the bar stored that.
+    static func saved(window: NSPoint) -> NSPoint { NSPoint(x: window.x + margin.left - 4, y: window.y + margin.bottom - 6) }
+    static func window(saved p: NSPoint) -> NSPoint { NSPoint(x: p.x - margin.left + 4, y: p.y - margin.bottom + 6) }
+
     /// Where it was left when that is still on a screen, else top centre under the menu bar.
     static func origin(saved: String?, screens: [NSScreen]) -> NSPoint {
         if let saved {
             let p = NSPointFromString(saved)
-            let rect = NSRect(origin: p, size: size)
-            if screens.contains(where: { $0.visibleFrame.intersects(rect) }) { return p }
+            let rect = NSRect(origin: NSPoint(x: p.x + 4, y: p.y + 6), size: pill)
+            if screens.contains(where: { $0.visibleFrame.intersects(rect) }) { return window(saved: p) }
         }
         let frame = (NSScreen.main ?? screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        return NSPoint(x: frame.midX - size.width / 2, y: frame.maxY - size.height - 6)
+        return NSPoint(x: frame.midX - size.width / 2, y: frame.maxY - 12 - pill.height - margin.bottom)
     }
 }
 
@@ -282,32 +344,30 @@ struct HandsFreePill: View {
     var working: String {
         let detail = state.overlay.model.labelText
         switch state.label {
-        case .thinking: return "Thinking…"
+        case .thinking: return controller.lastSent.isEmpty ? "Thinking…" : "\u{201C}\(controller.lastSent)\u{201D}"
         case .waiting: return "Waiting for you"
         default: return detail.isEmpty || detail == "Working" ? "Working…" : detail
         }
     }
+
+    /// The reply takes both lines of the bar until something newer happens.
+    var showsReply: Bool { !controller.reply.isEmpty && controller.heard.isEmpty }
 
     var failed: Bool { if case .failed = controller.phase { return true } else { return false } }
 
     var body: some View {
         HStack(spacing: 11) {
             mark
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
-                    Text("Freefall").font(T.label).foregroundStyle(P.ink)
-                    Text(state.mode.title.uppercased())
-                        .font(.system(size: 9, weight: .bold)).tracking(0.6)
-                        .foregroundStyle(state.mode == .drive ? P.canopyDeep : P.ink2)
-                        .padding(.horizontal, 5).padding(.vertical, 1.5)
-                        .background(Capsule().fill(state.mode == .drive ? P.canopySoft : P.hairline))
-                        .accessibilityLabel("Mode \(state.mode.title)")
+            Group {
+                if showsReply {
+                    Text(controller.reply)
+                        .font(T.callout).foregroundStyle(P.ink)
+                        .lineLimit(2).truncationMode(.tail)
+                        .help(controller.reply)
+                        .accessibilityLabel("Freefall said: \(controller.reply)")
+                } else {
+                    status
                 }
-                Text(line)
-                    .font(T.callout)
-                    .foregroundStyle(failed ? P.cutaway : (controller.heard.isEmpty ? P.ink2 : P.ink))
-                    .lineLimit(1).truncationMode(.head)
-                    .animation(nil, value: line)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if busy {
@@ -324,17 +384,46 @@ struct HandsFreePill: View {
             micSwitch
         }
         .padding(.leading, 14).padding(.trailing, 10)
-        .frame(width: HandsFreePanel.size.width - 8, height: HandsFreePanel.size.height - 12)
+        .frame(width: HandsFreePanel.pill.width, height: HandsFreePanel.pill.height)
         .background(WindowDragArea())
         .background(Capsule().fill(.regularMaterial))
         .background(Capsule().fill(P.materialTint))
         .overlay(Capsule().stroke(on ? P.canopy : P.hairlineStrong, lineWidth: on ? 1.5 : 0.5))
-        .shadow(color: .black.opacity(0.22), radius: 10, y: 3)
-        .frame(width: HandsFreePanel.size.width, height: HandsFreePanel.size.height)
+        .shadow(color: .black.opacity(0.2), radius: 7, y: 3)
+        .contextMenu {
+            Picker("Freefall's Cursor", selection: $state.buddy) {
+                ForEach(Theme.Buddy.Presence.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            Toggle("Speak Replies", isOn: $state.voiceOn)
+            Divider()
+            Button("Settings…") { controller.openSettings() }
+            Button("Hide This Bar") { controller.showPill = false }
+        }
+        .padding(EdgeInsets(top: HandsFreePanel.margin.top, leading: HandsFreePanel.margin.left,
+                            bottom: HandsFreePanel.margin.bottom, trailing: HandsFreePanel.margin.right))
         .animation(Theme.Motion.snappy, value: on)
         .animation(Theme.Motion.snappy, value: busy)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Freefall hands-free bar")
+    }
+
+    var status: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 6) {
+                Text("Freefall").font(T.label).foregroundStyle(P.ink)
+                Text(state.mode.title.uppercased())
+                    .font(.system(size: 9, weight: .bold)).tracking(0.6)
+                    .foregroundStyle(state.mode == .drive ? P.canopyDeep : P.ink2)
+                    .padding(.horizontal, 5).padding(.vertical, 1.5)
+                    .background(Capsule().fill(state.mode == .drive ? P.canopySoft : P.hairline))
+                    .accessibilityLabel("Mode \(state.mode.title)")
+            }
+            Text(line)
+                .font(T.callout)
+                .foregroundStyle(failed ? P.cutaway : (controller.heard.isEmpty ? P.ink2 : P.ink))
+                .lineLimit(1).truncationMode(.head)
+                .animation(nil, value: line)
+        }
     }
 
     /// The Drop; it breathes with your voice while listening.
@@ -368,6 +457,17 @@ struct HandsFreePill: View {
         .buttonStyle(.plain)
         .help(on ? "Turn hands-free off" : "Turn hands-free on: Freefall listens and acts when you finish a sentence")
         .accessibilityLabel(on ? "Hands-free on" : "Hands-free off")
+    }
+}
+
+/// Off, small or regular: the companion that flies to what Freefall works on.
+struct CursorPicker: View {
+    @ObservedObject var state: AppState
+    var body: some View {
+        Picker("Freefall's cursor", selection: $state.buddy) {
+            ForEach(Theme.Buddy.Presence.allCases, id: \.self) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented).labelsHidden()
     }
 }
 

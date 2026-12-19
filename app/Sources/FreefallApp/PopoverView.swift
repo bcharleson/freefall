@@ -249,6 +249,12 @@ struct PopoverView: View {
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
             HandsFreeRow(controller: state.handsFree)
+            HStack {
+                Text("Freefall's cursor").font(T.label).foregroundStyle(P.ink)
+                Spacer()
+                CursorPicker(state: state).controlSize(.small).frame(width: 180)
+            }
+            .padding(.leading, 14)
             // Live needs a Gemini or OpenAI key; hands-free (on this Mac) replaces it
             // once FluidVoice's model is here, unless Live is already on.
             if state.live || !state.handsFree.modelInstalled {
