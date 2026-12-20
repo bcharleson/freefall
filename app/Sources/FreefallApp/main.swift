@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var commandPanel: NSPanel?
     /// The floating Freefall bar: hands-free on and off (HandsFreePill.swift).
     var handsFreePanel: HandsFreePanel?
+    var awayWatch: AwayWatch?
     private var indicatorObserver: AnyCancellable?
     /// Built-in updates (design: src/freefall/update.py): nothing is asked until the user clicks
     /// "Check for Updates…" or turns on the daily check.
@@ -101,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         state.handsFree.openSettings = { [weak self] in self?.openSettingsWindow() }
         if state.handsFree.showPill { bar.orderFrontRegardless() }
+        awayWatch = AwayWatch(left: { [state] in state.userLeft() }, back: { [state] in state.userReturned() })
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening)
             .sink { [weak self] _ in

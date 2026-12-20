@@ -25,6 +25,29 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: file.path) && FileManager.default.fileExists(atPath: other.path))
     }
 
+    @Test func aLogKeepsNumbersAndCodesAndNoWords() throws {
+        let dir = folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let log = EventLog(folder: dir)
+        log.write("heard", ["text": "my password is hunter2", "why": "not addressed", "words": 4, "model": "a\nhunter2",
+                            "error": "https://example.test/?token=hunter2"])
+        log.flush()
+        let file = try #require(FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).first)
+        let line = try String(contentsOf: file, encoding: .utf8)
+        #expect(!line.contains("hunter2") && line.contains("\"words\":4") && line.contains("not addressed"))
+    }
+
+    @Test func theEndSaysWhenTheReplyCameAndWhichTask() {
+        var c = RequestClock()
+        let began = c.begin(via: "typed", text: "open my secret notes", now: 0)
+        #expect(!String(describing: began).contains("secret"))
+        _ = c.task("3", state: "active", title: "open my secret notes", now: 0.1)
+        _ = c.mark("reply", now: 1.2)
+        let end = c.task("3", state: "done", title: "open my secret notes", now: 2)
+        #expect(end.first?.fields["reply_ms"] as? Int == 1200 && end.first?.fields["task"] as? String == "3")
+        #expect(!String(describing: end).contains("secret"))
+    }
+
     @Test func clockCountsFromTheLastWordAndMarksOnce() {
         var c = RequestClock()
         _ = c.begin(via: "hands-free", text: "hello", saidAt: 10, now: 11)

@@ -79,6 +79,29 @@ public final class DrawingStore: ObservableObject {
         onEvent?(DrawEvent(kind: .dismissed, ids: gone.compactMap(\.name), byUser: byUser))
     }
 
+    /// The user is dragging a drawing (dx, dy since the last call).
+    func drag(id: String, dx: Double, dy: Double) {
+        board.drag(id: id, dx: dx, dy: dy, card: cardFrames[id]?.origin)
+        if let f = cardFrames[id] { cardFrames[id] = f.offsetBy(dx: dx, dy: dy) } else { elements[id] = nil }
+    }
+
+    /// Let go: the brain hears it once.
+    func dropped(id: String) {
+        guard let it = board.items.first(where: { $0.id == id }) else { return }
+        lastMoved[id] = nil
+        onEvent?(DrawEvent(kind: .moved, ids: it.name.map { [$0] } ?? [], byUser: true))
+    }
+
+    func hold(id: String) { board.hold(id: id) }
+
+    /// The displays changed: nothing stays, or counts, where no display is.
+    func fit(displays: [CGRect]) {
+        let gone = board.fit(displays: displays)
+        guard !gone.isEmpty else { return }
+        gone.forEach { forget($0.id) }
+        onEvent?(DrawEvent(kind: .dismissed, ids: gone.compactMap(\.name), byUser: false))
+    }
+
     public func setPaused(_ on: Bool) {
         guard on != paused else { return }
         paused = on
@@ -279,11 +302,13 @@ public final class DrawOverlayController {
     }
 
     func rebuild() {
+        press = nil
         for p in panels {
             p.orderOut(nil)
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)
         }
         displays = Displays.all()
+        store.fit(displays: displays.map(OverlayGeometry.frame(of:)))
         let mainH = CGDisplayBounds(CGMainDisplayID()).height
         panels = displays.map { d in
             let p = DrawPanel(display: d, mainHeight: mainH)
@@ -310,7 +335,7 @@ public final class DrawOverlayController {
                                                         time: t, bounds: bounds(for:))
         let hover: String? = { if case .shape(let i)? = hit { return i }; if case .close(let i)? = hit { return i }; return nil }()
         if hover != store.hover { store.hover = hover }
-        let interactive = hit != nil
+        let interactive = hit != nil || press != nil  // a fast drag gets ahead of the drawing
         for p in panels {
             let on = interactive && OverlayGeometry.frame(of: p.display).contains(pointer)
             if p.ignoresMouseEvents == on { p.ignoresMouseEvents = !on }
@@ -330,8 +355,42 @@ public final class DrawOverlayController {
 
     // MARK: clicks
 
-    /// Left click: dismiss. Right click: the menu. Cards handle their own clicks.
+    /// A left press on a drawing: a click dismisses it, a drag moves it.
+    struct Press: Equatable {
+        var id: String, card: Bool, start: CGPoint, last: CGPoint, moved = false
+    }
+    var press: Press?
+    /// Points the pointer travels before a press is a drag.
+    static let slop = 4.0
+
+    func drag(to p: CGPoint) {
+        guard var d = press else { return }
+        if !d.moved, hypot(p.x - d.start.x, p.y - d.start.y) < Self.slop { return }
+        d.moved = true
+        store.drag(id: d.id, dx: p.x - d.last.x, dy: p.y - d.last.y)
+        d.last = p
+        press = d
+    }
+
+    /// The button came up. A card's own buttons see it too, so a drag's end
+    /// is kept until they have: it must not close the card.
+    func release() {
+        guard let d = press else { return }
+        if d.moved {
+            store.dropped(id: d.id)
+            DispatchQueue.main.async { [weak self] in self?.press = nil }
+        } else {
+            press = nil
+            if !d.card { store.dismiss(id: d.id) }
+        }
+    }
+
+    /// Left click: dismiss. Drag: move. Right click: the menu. Cards handle their own clicks.
     func handle(_ e: NSEvent, in panel: DrawPanel) -> Bool {
+        if let d = press, e.type == .leftMouseDragged || e.type == .leftMouseUp {
+            if e.type == .leftMouseDragged { drag(to: Displays.pointer) } else { release() }
+            return !d.card
+        }
         guard e.type == .leftMouseDown || e.type == .rightMouseDown || (e.type == .leftMouseDown && e.modifierFlags.contains(.control)) else {
             return false
         }
@@ -342,18 +401,22 @@ public final class DrawOverlayController {
         switch hit {
         case .card:
             if right { menu(for: hit.id, event: e, in: panel); return true }
+            press = Press(id: hit.id, card: true, start: p, last: p)
             return false
         case .close(let id):
             store.dismiss(id: id)
             return true
         case .shape(let id):
-            if right { menu(for: id, event: e, in: panel) } else { store.dismiss(id: id) }
+            if right { menu(for: id, event: e, in: panel) } else { press = Press(id: id, card: false, start: p, last: p) }
             return true
         }
     }
 
     func menu(for id: String, event: NSEvent, in panel: DrawPanel) {
         let m = NSMenu(title: "Drawing")
+        if store.items.first(where: { $0.id == id })?.keep == false {
+            m.addItem(BlockMenuItem("Keep on screen") { [weak self] in self?.store.hold(id: id) })
+        }
         m.addItem(BlockMenuItem("Erase this drawing") { [weak self] in self?.store.dismiss(id: id) })
         if let w = store.items.first(where: { $0.id == id })?.window {
             m.addItem(BlockMenuItem("Erase drawings in this window") { [weak self] in self?.store.dismiss(window: w, byUser: true) })
@@ -453,11 +516,14 @@ struct DrawLayerView: View {
     var body: some View {
         DrawLayerContent(items: store.items.filter { touches($0) }, time: store.now, bounds: bounds, hover: store.hover,
                          pointer: Displays.pointer,
-                         onDismiss: { [weak store] id in store?.dismiss(id: id) },
+                         onDismiss: { [weak store, weak controller] id in
+                             if controller?.press?.moved != true { store?.dismiss(id: id) }
+                         },
                          onCardFrame: { [weak store] id, r in store?.cardFrames[id] = r })
     }
 
     func touches(_ it: DrawItem) -> Bool {
+        if let d = it.dragged { return bounds.contains(d) }
         if it.isCard {
             // A card belongs to the display of its anchor (or the pointer's, for an answer without one).
             let p = it.spec.shape == .answer && it.spec.nums.isEmpty && it.spec.element == nil ? Displays.pointer : it.place.anchor

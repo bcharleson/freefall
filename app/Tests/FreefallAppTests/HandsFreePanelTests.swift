@@ -7,7 +7,8 @@ import Testing
     @Test func savedPlaceKeepsTheCapsuleWhereItWas() {
         let old = NSPoint(x: 724, y: 460)
         let window = HandsFreePanel.window(saved: old)
-        #expect(window.x + HandsFreePanel.margin.left == old.x + 4 && window.y + HandsFreePanel.margin.bottom == old.y + 6)
+        // Centred where the first version's 352 x 48 bar was.
+        #expect(HandsFreePanel.centre(window: window) == NSPoint(x: old.x + 4 + 176, y: old.y + 6 + 24))
         #expect(HandsFreePanel.saved(window: window) == old)
     }
 
@@ -38,6 +39,6 @@ import Testing
         #expect(!s.overlay.model.visible)
         s.buddy = .regular
         #expect(s.overlay.model.visible && s.overlay.model.scale == 1)
-        #expect(!s.detailedLog && !s.brainArguments.contains("--runs-dir"))
+        #expect(!s.telemetryOn && !s.brainArguments.contains("--runs-dir"))
     }
 }

@@ -224,3 +224,76 @@ import Testing
         #expect(image != nil && image!.width == 600)
     }
 }
+
+/// What the user does to a drawing, and what a change of displays does.
+@MainActor @Suite struct DrawHandsOnTests {
+    func board(_ spec: DrawSpec, at r: CGRect = CGRect(x: 100, y: 100, width: 200, height: 80)) throws -> (DrawOverlayController, DrawItem, () -> [DrawEvent]) {
+        let c = DrawOverlayController()
+        var events: [DrawEvent] = []
+        c.store.onEvent = { events.append($0) }
+        var item = DrawItem(spec: spec, place: DrawPlacement(rect: r), start: 0)
+        item.window = 42
+        try c.store.add(item)
+        return (c, item, { events })
+    }
+
+    @Test func draggingADrawingMovesItAndItStays() throws {
+        let (c, item, events) = try board(DrawSpec(shape: .circle, id: "here"))
+        c.press = .init(id: item.id, card: false, start: CGPoint(x: 100, y: 140), last: CGPoint(x: 100, y: 140))
+        c.drag(to: CGPoint(x: 102, y: 141))  // a shaky click is not a drag
+        #expect(c.store.items[0].place.rect.minX == 100)
+        c.drag(to: CGPoint(x: 150, y: 190))
+        c.drag(to: CGPoint(x: 400, y: 240))
+        c.release()
+        #expect(c.store.items[0].place.rect.origin == CGPoint(x: 400, y: 200) && c.store.items[0].keep)
+        #expect(events() == [DrawEvent(kind: .moved, ids: ["here"], byUser: true)])
+        c.store.tick(100)  // long after it would have faded
+        #expect(c.store.items.count == 1)
+        c.store.move(window: 42, dx: 10, dy: 0, at: 100)  // still goes with its window
+        #expect(c.store.items[0].place.rect.minX == 410)
+    }
+
+    @Test func aClickStillDismissesAShape() throws {
+        let (c, item, events) = try board(DrawSpec(shape: .box))
+        c.press = .init(id: item.id, card: false, start: .zero, last: .zero)
+        c.release()
+        #expect(c.store.items.isEmpty && c.press == nil && events().map(\.kind) == ["dismissed"])
+    }
+
+    @Test func anAnswerGoesWhereItIsDragged() throws {
+        let (c, item, _) = try board(DrawSpec(shape: .answer, text: "Yes, I can hear you."))
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let before = DrawMetrics.cardRect(for: item, bounds: screen, pointer: CGPoint(x: 700, y: 400))
+        c.store.cardFrames[item.id] = before
+        c.press = .init(id: item.id, card: true, start: before.origin, last: before.origin)
+        c.drag(to: CGPoint(x: before.minX - 60, y: before.minY + 30))
+        let after = DrawMetrics.cardRect(for: c.store.items[0], bounds: screen, pointer: CGPoint(x: 10, y: 10))
+        #expect(after.origin == CGPoint(x: before.minX - 60, y: before.minY + 30))
+        #expect(c.store.cardFrames[item.id]?.origin == after.origin)  // clicks land where it is now
+        c.release()
+        #expect(c.press?.moved == true)  // the card's own tap, which comes after, must not close it
+    }
+
+    @Test func keepOnScreenStopsTheFade() throws {
+        let (c, item, _) = try board(DrawSpec(shape: .label, text: "Here"))
+        #expect(!item.keep)
+        c.store.hold(id: item.id)
+        c.store.tick(1000)
+        #expect(c.store.items.count == 1)
+    }
+
+    @Test func aDisplayThatGoesAwayTakesItsDrawings() throws {
+        let main = CGRect(x: 0, y: 0, width: 1440, height: 900), second = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        let (c, _, events) = try board(DrawSpec(shape: .box, id: "there", keep: true), at: CGRect(x: 2000, y: 100, width: 50, height: 50))
+        try c.store.add(DrawItem(spec: DrawSpec(shape: .box, id: "seam"), place: DrawPlacement(rect: CGRect(x: 1400, y: 100, width: 80, height: 50)), start: 0))
+        var answer = DrawItem(spec: DrawSpec(shape: .answer, text: "Hi"), place: DrawPlacement(rect: CGRect(x: 2000, y: 5, width: 0, height: 0)), start: 0)
+        answer.dragged = CGPoint(x: 2500, y: 300)
+        try c.store.add(answer)
+        c.store.fit(displays: [main, second])
+        #expect(c.store.items.count == 3 && events().isEmpty)
+        c.store.fit(displays: [main])
+        #expect(c.store.items.map(\.spec.shape) == [.box, .answer] && c.store.items[0].name == "seam")
+        #expect(c.store.items[1].dragged == nil)  // the answer comes back to the display in use
+        #expect(events() == [DrawEvent(kind: .dismissed, ids: ["there"], byUser: false)])
+    }
+}

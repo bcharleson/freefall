@@ -3,6 +3,7 @@
 import base64
 import math
 import os
+import time
 import uuid
 from contextlib import suppress
 from io import BytesIO
@@ -177,6 +178,7 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        asked = time.monotonic()
         approved = await s.request(
             key,
             "confirm.request",
@@ -186,6 +188,8 @@ class WireGate(SafetyGate):
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
         )
+        if s.telemetry:  # the user's time, not Freefall's: the dispatch clock holds both
+            s.telemetry.event("confirm", ms=round((time.monotonic() - asked) * 1000), approved=approved is True)
         await s.label("Working")
         return approved is True
 

@@ -106,3 +106,38 @@ def test_app_skips_just_the_repeated_line_and_finishes_the_check(rest):
             await s.close()
 
     asyncio.run(run())
+
+
+def _opened(provider):
+    return [m.content for call in provider.calls for m in call["messages"][1:2]]
+
+
+def test_a_planner_that_only_opens_tabs_stops_even_though_the_screen_changes():
+    """Seen on a Mac: "open a new tab in Safari" opened Safari 9 times and 5 tabs."""
+    brain, provider, backend, _ = _live(["press cmd+t\n"] * 6, max_turns=6)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("open a new tab"))
+    assert result.status == "stuck" and result.turns == 3
+    assert sum(e.kind == "key_down" and "t" in str(e).lower() for e in backend.posted) <= 4  # two presses
+    assert "only opens another one" in _opened(provider)[2]
+
+
+def test_openers_are_counted_across_different_turns():
+    script = ["press cmd+n\n", "press cmd+t\n", "press cmd+n\n", "press cmd+t\n", "press cmd+n\n", "press cmd+t\n"]
+    brain, _, _, _ = _live(script, max_turns=6)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("open a new tab"))
+    assert result.status == "stuck" and result.turns == 5
+
+
+def test_opening_again_after_other_work_is_fine():
+    script = ["press cmd+t\n", "click 10 10\n", "press cmd+t\n", "click 20 20\n", "press cmd+t\n", 'done "three tabs"\n']
+    brain, _, _, _ = _live(script, max_turns=6, verify_done=False)
+    _screen_moves_after_each_action(brain)
+    assert asyncio.run(brain.run("open sites")).status == "done"
+
+
+def test_several_tabs_in_one_turn_are_fine():
+    brain, _, _, _ = _live('press cmd+t\npress cmd+t\npress cmd+t\ndone "three tabs"\n', verify_done=False)
+    _screen_moves_after_each_action(brain)
+    assert asyncio.run(brain.run("open three tabs")).status == "done"

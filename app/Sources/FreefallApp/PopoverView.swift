@@ -77,6 +77,14 @@ struct PopoverView: View {
             }
             Divider().overlay(P.hairline)
             recent.padding(14)
+            if state.developerMode {
+                Divider().overlay(P.hairline)
+                TelemetryGlance(state: state) {
+                    state.settingsPane = .telemetry
+                    openSettings()
+                }
+                .padding(14)
+            }
         }
     }
 

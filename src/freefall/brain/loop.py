@@ -103,6 +103,16 @@ RETARGET_POLL_S = 0.05
 # cannot change and more turns only repeat the refusal.
 REFUSED_TURNS_LIMIT = 3
 REFUSED_STUCK = "every line was refused"
+# Turns a line that opens an app, tab or window runs in, with nothing else
+# done in between, before it is skipped: more only opens more of them.
+OPENER_TURNS = 2
+_OPENS_NEW = re.compile(r"open\b|press\s+(?:cmd|command|ctrl|control)\+(?:shift\+)?[tn]$", re.IGNORECASE)
+
+
+def _opens_new(line: str) -> bool:
+    return bool(_OPENS_NEW.match(line.strip()))
+
+
 # Told after an app opened in Background mode (the client said `open: app`).
 BACKGROUND_OPENED = (
     "{line} ran. In Background mode the app opens but stays behind the window in front, so the screenshot "
@@ -524,6 +534,9 @@ class Brain:
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
+        # Lines that open something new -> turns they ran in, since the last
+        # turn that did anything else (see _after_repeat).
+        self._openers: dict[str, int] = {}
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -1988,6 +2001,7 @@ class Brain:
             text="".join(text_parts),
             prose=parser.prose[-5:],
             ttft_ms=ttft,
+            ms=round((self.clock.now() - request_t) * 1000),  # the whole turn, its commands included
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
             repeated_chunks=guard.repeats,
@@ -2019,6 +2033,8 @@ class Brain:
         turns ran these same actions and this turn is starting a third copy."""
         i = len(self._turn_actions)
         self._turn_actions.append(cmd.as_written)
+        if self._openers.get(cmd.as_written, 0) >= OPENER_TURNS:
+            return True
         return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
 
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
@@ -2049,6 +2065,13 @@ class Brain:
         else:
             self._repeat_streak = 0
         self._prev_actions = list(acts)
+        # A new tab always changes the screen, so the rule above never saw a
+        # planner that only opens Safari and tabs, turn after turn (9 times).
+        if all(_opens_new(a) for a in acts):
+            for a in set(acts):
+                self._openers[a] = self._openers.get(a, 0) + 1
+        else:
+            self._openers = {}
         if len(self._repeat_blocked) == len(acts):
             result.status = "stuck"
             result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
@@ -2058,6 +2081,11 @@ class Brain:
                 "You wrote exactly the same actions as last turn: " + "; ".join(acts) + ". They did not finish "
                 "the task. Do something different, or say what is blocking you. The same actions again will be "
                 "skipped."
+            )
+        elif again := [a for a in dict.fromkeys(acts) if self._openers.get(a) == OPENER_TURNS]:
+            self.feedback.append(
+                "; ".join(again) + f" ran in {OPENER_TURNS} turns. Running it again only opens another one, "
+                "so it will be skipped. If the task is complete, reply with done alone. Otherwise do the next step."
             )
         return False
 

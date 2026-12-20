@@ -195,7 +195,8 @@ def test_legacy_lines_go_to_every_client():
 
 def test_feedback_lines():
     assert "cleared your drawings" in draw.feedback_line("cleared")
-    assert "@save" in draw.feedback_line("moved", ["save"], "client") and "look again" in draw.feedback_line("moved")
+    assert "@save" in draw.feedback_line("moved", ["save"], "client") and "look again" in draw.feedback_line("moved", by="client")
+    assert "Leave it there" in draw.feedback_line("moved", ["save"], "user")
     assert draw.feedback_line("dismissed", ["a"]) == "The user dismissed @a. Do not draw it again unless asked."
     assert draw.feedback_line("dismissed", ["a"], "client") == "The client removed @a."
     assert "paused" in draw.feedback_line("paused")

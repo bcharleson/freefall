@@ -5,7 +5,7 @@ import SwiftUI
 /// Settings: 700 x 520, sidebar + grouped forms.
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
-        case general = "General", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
+        case general = "General", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", telemetry = "Telemetry", about = "About"
         var id: String { rawValue }
         var icon: (String, Color) {
             switch self {
@@ -15,6 +15,7 @@ struct SettingsView: View {
             case .safety: return ("shield.fill", P.hold)
             case .shortcuts: return ("command", .gray)
             case .privacy: return ("lock.fill", P.landed)
+            case .telemetry: return ("waveform.path.ecg", P.canopyDeep)
             case .about: return ("info", .gray)
             }
         }
@@ -44,19 +45,7 @@ struct SettingsView: View {
             }
             .navigationSplitViewColumnWidth(170)
         } detail: {
-            Group {
-                switch pane ?? .general {
-                case .general: general
-                case .models: models
-                case .safety: safety
-                case .privacy: privacy
-                case .shortcuts: shortcuts
-                case .voice: voice
-                case .about: about
-                }
-            }
-            .formStyle(.grouped)
-            .toggleStyle(CanopySwitch())
+            paneOnly
             .safeAreaInset(edge: .top, spacing: 0) {
                 Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -65,6 +54,25 @@ struct SettingsView: View {
         }
         .tint(P.canopy)
         .frame(width: 700, height: 520)
+        .onReceive(state.$settingsPane) { if let wanted = $0 { pane = wanted; DispatchQueue.main.async { state.settingsPane = nil } } }
+    }
+
+    /// The open pane without the sidebar.
+    var paneOnly: some View {
+        Group {
+            switch pane ?? .general {
+            case .general: general
+            case .models: models
+            case .safety: safety
+            case .privacy: privacy
+            case .shortcuts: shortcuts
+            case .voice: voice
+            case .telemetry: TelemetryPane(state: state)
+            case .about: about
+            }
+        }
+        .formStyle(.grouped)
+        .toggleStyle(CanopySwitch())
     }
 
     var general: some View {
@@ -112,19 +120,6 @@ struct SettingsView: View {
             startupSection
             safetySection
             brainSection
-            Section(header: FormHeader("Detailed log")) {
-                Toggle(isOn: $state.detailedLog) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Keep a detailed log on this Mac")
-                        Text("What you ask, what Freefall types, names of things on screen, every step and how long it took. No sound or pictures. Deleted after 30 days, never sent.")
-                            .font(T.callout).foregroundStyle(P.ink2)
-                    }
-                }
-                LabeledContent("Logs") {
-                    Button("Show in Finder") { NSWorkspace.shared.open(EventLog.defaultFolder) }
-                        .disabled(!FileManager.default.fileExists(atPath: EventLog.defaultFolder.path))
-                }
-            }
             Section(header: FormHeader("Setup")) {
                 LabeledContent("Onboarding") {
                     Button("Run onboarding again") { state.runOnboarding() }
@@ -187,14 +182,19 @@ struct SettingsView: View {
             LabeledContent("Provider and model") {
                 HStack {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
+                        if name == ModelEndpoint.providerName {  // the last one used, or the first
+                            let last = state.endpoints.first { $0.id == state.endpointID } ?? state.endpoints.first
+                            if let last { state.useEndpoint(last) } else { endpointDraft = .new(from: ModelEndpoint.presets[0]) }
+                            return
+                        }
                         state.provider = name
                         state.model = ModelChoice.preselectedModel(provider: name)
                         state.brainSettingsChanged()
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                    }.labelsHidden().frame(width: 110)
+                    }.labelsHidden().frame(width: 140)
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                        .onSubmit { state.modelTyped() }
                 }
             }
             ModelPicksNote(provider: state.provider, model: state.model)
@@ -217,12 +217,14 @@ struct SettingsView: View {
         }
     }
 
+    @ViewState var endpointDraft: ModelEndpoint?
     @ViewState var keyDraft = KeychainDraft()
     @ViewState var keyAccount = "OPENAI_API_KEY"
 
     var models: some View {
         Form {
             brainSection
+            EndpointsSection(state: state, draft: $endpointDraft)
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }

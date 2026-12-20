@@ -407,7 +407,19 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `openrouter:<model id>` | any model on OpenRouter, e.g. `openrouter:anthropic/claude-haiku-5.5` |
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
+| `custom:<model>` | one endpoint of your own, local or cloud, in any of four formats (below) |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
+
+**Your own endpoint.** In the app, Settings > Models > Custom endpoints: add a server (LM Studio, llama.cpp, vLLM, Ollama, or a cloud or company address), press Check to list its models, and Use to switch to it. Each endpoint has its own key (optional, in your Keychain), reasoning effort and longest reply. From the command line: `freefall serve --provider custom:<model> --endpoint-url https://models.example.com/v1 --endpoint-format anthropic`, with the key in `FREEFALL_ENDPOINT_KEY`.
+
+| It speaks | `--endpoint-format` | Freefall calls |
+|---|---|---|
+| OpenAI Chat Completions | `openai-chat` (default) | `POST <address>/chat/completions` |
+| OpenAI Responses | `openai-responses` | `POST <address>/responses` |
+| Anthropic Messages | `anthropic` | `POST <address>/messages` |
+| Gemini | `gemini` | `POST <address>/models/<model>:streamGenerateContent` |
+
+The reply must stream, and the model must read images. The key goes only to that address, and no other key ever does. `http://` works only for this computer. Not supported: cloud sign-in that is not a plain key (Amazon Bedrock, Vertex AI, Azure deployments with an `api-version`), extra request headers, and more than one planner at a time.
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
 
@@ -536,7 +548,7 @@ Freefall acts for you and stays out of your way, and you can always stop it:
 - **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
 - **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
 - **Passwords stay out.** Password and secure field values are never read or sent.
-- **No telemetry.** Timing logs stay on your machine: under `runs/` for the command line, and in `~/Library/Logs/Freefall/sessions` for the app, only when you turn on Settings > General > Keep a detailed log on this Mac (deleted after 30 days). Frames go only to the model providers you choose; use a local model if that is not acceptable.
+- **Nothing is sent to us.** There is no remote telemetry. The app can record its own timings on your Mac (off unless you turn on Developer mode and then Record telemetry in Settings > Telemetry): how long each step took, tool names, shortcuts pressed, errors, the model and the names of apps in front, never what you say or type, what Freefall types or says, links, sound or pictures. They are in `~/Library/Logs/Freefall/sessions`, readable only by you, for 30 days. The command line keeps its logs, with the text of the run, under `runs/`. Frames go only to the model providers you choose; use a local model if that is not acceptable.
 - **MCP stays local.** HTTP binds to `127.0.0.1` and requires a bearer token. Anyone with the token can use the same brain and see screen images. Share it only with trusted clients.
 
 Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
@@ -556,7 +568,7 @@ ollama = "http://127.0.0.1:12345/v1"
 
 Replace the example URL with your gateway URL; for a gateway on another host, use HTTPS. The key goes only to that address, and `openai-compatible:<model>` keeps its own `OPENAI_COMPATIBLE_API_KEY`. To read the key from another variable, name it under `[keys]`, for example `ollama = "OPENAI_COMPATIBLE_API_KEY"`. The brain Freefall.app starts gets only the keys saved in the app, which has no Ollama key field yet: use a brain you start yourself and turn off "Start the brain automatically" in Settings > Brain.
 
-**What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold the talk shortcut (⌃Space by default) or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
+**What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold the talk shortcut (⌃Space by default) or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). Nothing is sent to Freefall's authors. Pick a local model if nothing should leave the machine.
 
 **Will it take over my mouse?** Only in Drive mode, which you have to allow in Settings. Dry-run posts nothing, and Background acts in your apps while your pointer stays put. Esc twice stops everything in every mode.
 

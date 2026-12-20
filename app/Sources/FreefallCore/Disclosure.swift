@@ -62,6 +62,7 @@ public enum Disclosure {
     /// Servers the user runs: named only when their address is not loopback.
     private static let selfHosted: [String: String] = [
         "ollama": "Ollama", "lmstudio": "LM Studio", "vllm": "vLLM", "nemotron": "Nemotron", "openai-compatible": "model",
+        "custom": "model",
     ]
 
     /// Stands in for the speech-to-text of an older brain that reports its
@@ -83,7 +84,12 @@ public enum Disclosure {
         if offlineSpecs.contains(vendor) { return nil }
         if vendor == "structured" { return recipient(spec: rest, baseURL: baseURL) }  // structured:<provider spec>
         if vendor == "jev" || vendor == "typesafe", rest.lowercased().hasPrefix("openrouter:") { return "OpenRouter" }
-        if let label = selfHosted[vendor] { return remoteServer(baseURL: baseURL(vendor), label: label) }
+        if let label = selfHosted[vendor] {
+            let address = baseURL(vendor)
+            // No default address, so one that is not known may be anywhere.
+            if vendor == "custom", (address ?? "").isEmpty { return "a custom model server" }
+            return remoteServer(baseURL: address, label: label)
+        }
         guard let company = company(vendor: vendor) else { return vendor }
         if let routed = modelCompany(rest), routed != company { return "\(company) (\(routed) model)" }
         return company
@@ -93,7 +99,7 @@ public enum Disclosure {
     /// model's company when a router forwards it), the Live model's (pass it
     /// only while Live is on), and OpenAI when its key is saved
     /// (push-to-talk speech-to-text and the safety check).
-    /// `localBaseURL`: where the Local (Ollama) model runs. Only a loopback
+    /// `localBaseURL`: where the Local (Ollama) model or the custom endpoint runs. Only a loopback
     /// address keeps frames on this Mac; any other host is named.
     /// `voiceLocal`: the connected brain reported that speech-to-text runs on
     /// this Mac (`session.created.voice_local`). It refuses Live, so no voice
@@ -112,7 +118,7 @@ public enum Disclosure {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
+        add(plannerServer(provider: provider, baseURL: localBaseURL))
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
         }
@@ -120,6 +126,13 @@ public enum Disclosure {
         if openAIKey { add("OpenAI") }
         brainSpecs.forEach { add(recipient(spec: $0, baseURL: baseURL)) }
         return out
+    }
+
+    /// The planner's own server when it is off this Mac: the Local (Ollama)
+    /// model's or the custom endpoint's. `baseURL`: that server's address.
+    static func plannerServer(provider: String, baseURL: String?) -> String? {
+        let vendor = BrainLaunch.provider(named: provider).vendor
+        return selfHosted[vendor] == nil ? nil : recipient(spec: vendor, baseURL: { _ in baseURL })
     }
 
     /// A self-hosted server off this Mac ("the vLLM server at gpu-box.lan");
@@ -245,8 +258,7 @@ public enum Disclosure {
     /// named as in `recipients`; for the Local model, its server when that is
     /// not on this Mac. nil: they stay on this Mac.
     public static func notesRecipient(provider: String, model: String?, localBaseURL: String?) -> String? {
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { return localServer(baseURL: localBaseURL) }
-        return plannerName(provider: provider, model: model)
+        plannerName(provider: provider, model: model) ?? plannerServer(provider: provider, baseURL: localBaseURL)
     }
 
     /// Per-app notes (Settings > Privacy), in "What leaves your Mac" and the notes section.

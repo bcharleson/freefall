@@ -166,7 +166,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             // Whole display: only in screen mode, never in Private mode.
             guard options.mode == .screen else { throw Self.stoppedError }
             filter = Self.displayFilter(scDisplay, content: content, includeOwn: options.includeOwnWindows, me: me)
-            followDrawLayer(scDisplay)
+            followDrawLayer()
         case .refuse:
             throw Self.stoppedError  // handled above; never capture on refuse
         }
@@ -339,11 +339,78 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         return true
     }
 
+    // MARK: The display the user is on (whole-screen mode)
+
+    /// The display under the pointer. Replaceable in tests.
+    var pointerDisplay: () -> UInt32? = { Displays.containing(Displays.pointer)?.id }
+    /// A task is running: it finishes on the display it started on, whose
+    /// pictures its clicks are measured in. Set on the main thread.
+    var working: Bool {
+        get { stopLock.withLock { _working } }
+        set { stopLock.withLock { _working = newValue } }
+    }
+    private var _working = false
+    /// Where the pointer was at the last check: crossing a display is not working on it.
+    var pointerWas: UInt32?
+
+    /// Points a whole-screen stream at display `dest`. Replaceable in tests.
+    lazy var show: (UInt32, @escaping (DisplayMove?) -> Void) -> Void = { [weak self] dest, done in
+        guard let self, let s = self.stream else { return done(nil) }
+        let includeOwn = self.options.includeOwnWindows
+        Task {
+            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
+                  let d = content.displays.first(where: { $0.displayID == dest }) else { return done(nil) }
+            let full = Displays.geometry(for: dest)
+            let filter = Self.displayFilter(d, content: content, includeOwn: includeOwn, me: ProcessInfo.processInfo.processIdentifier)
+            do {
+                try await s.updateContentFilter(filter)
+                try await s.updateConfiguration(self.configuration(for: full, full: full))
+            } catch { return done(nil) }
+            done(DisplayMove(full: full, area: full, filter: filter))
+        }
+    }
+
+    /// A request is being made: look at the display the user is on now.
+    func lookWhereTheUserIs() {
+        queue.async { [weak self] in self?.followPointer(now: true) }
+    }
+
+    /// Whole-screen capture moves with the user between tasks, so a request
+    /// is about the display it was made on. Frames are dropped while the
+    /// stream changes over; a change that fails leaves it where it was. Runs
+    /// on the capture queue.
+    func followPointer(now: Bool) {
+        guard options.mode == .screen, bound == nil, !working, !regionPending, movingTo == nil, !stopped else { return }
+        let at = pointerDisplay()
+        defer { pointerWas = at }
+        guard let dest = at, dest != fullDisplay.id, now || pointerWas == dest else { return }
+        movingTo = dest
+        regionPending = true
+        filterGeneration &+= 1
+        show(dest) { [weak self] move in
+            guard let self else { return }
+            let applied = mach_absolute_time()
+            self.queue.async {
+                self.regionPending = false
+                self.movingTo = nil
+                guard let move, !self.stopped else { return }
+                self.fullDisplay = move.full
+                self.display = move.area
+                if let filter = move.filter { self.snapshotFilter = filter }
+                self.filterGeneration &+= 1
+                self.regionSince = applied
+                self.gate.reset()
+                self.onLog?("capture display -> \(move.full.id): the user is there")
+            }
+        }
+    }
+
     /// Follow the target app's windows (moved to another display, moved,
     /// resized, a dialog opened). Runs on the capture queue at most once a second.
     func refreshRegionIfDue() {
-        guard let id = bound, !regionPending, clock.now() - lastRegionCheck >= 1 else { return }
+        guard !regionPending, clock.now() - lastRegionCheck >= 1 else { return }
         lastRegionCheck = clock.now()
+        guard let id = bound else { return followPointer(now: false) }
         if followDisplay(id) { return }
         guard let pid = targetPID, let s = stream else { return }
         if let onLog {
@@ -433,15 +500,16 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// The drawing panels were rebuilt or the user hid or showed them to the
     /// model: rebuild the filter of a running full-display capture.
-    func followDrawLayer(_ d: SCDisplay) {
+    func followDrawLayer() {
         guard drawObserver == nil else { return }
         let includeOwn = options.includeOwnWindows
         drawObserver = NotificationCenter.default.addObserver(forName: DrawOverlayController.windowsChanged, object: nil,
                                                               queue: .main) { [weak self] _ in
             guard let self, let s = self.stream else { return }
             Task {
-                guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-                else { return }
+                let shown = self.queue.sync { self.fullDisplay.id }  // it may have moved since the start
+                guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
+                      let d = content.displays.first(where: { $0.displayID == shown }) else { return }
                 let me = ProcessInfo.processInfo.processIdentifier
                 let filter = Self.displayFilter(d, content: content, includeOwn: includeOwn, me: me)
                 try? await s.updateContentFilter(filter)

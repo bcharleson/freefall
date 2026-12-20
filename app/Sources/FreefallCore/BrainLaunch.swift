@@ -53,6 +53,8 @@ public enum BrainLaunch {
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
+        Provider(name: ModelEndpoint.providerName, vendor: "custom", keyAccount: nil,
+                 defaultModel: "", keyHint: "A server you add in Settings > Models"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
@@ -85,6 +87,9 @@ public enum BrainLaunch {
     static func isInheritedAPIKeyEnv(_ name: String) -> Bool {
         let upper = name.uppercased()
         return upper.hasSuffix("_API_KEY") || keyAccounts.contains(upper)
+            // The endpoint in use comes from Settings only: its key must not
+            // meet another address, nor its address another key.
+            || upper == ModelEndpoint.keyEnv || upper == ModelEndpoint.addressEnv
     }
 
     /// Environment for the brain the app starts: the app's own environment

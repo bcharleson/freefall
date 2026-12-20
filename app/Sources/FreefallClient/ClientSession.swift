@@ -129,9 +129,9 @@ public final class ClientSession {
     public let connection: BrainConnection
     public let overlay: OverlayController?
     public private(set) var sessionID: String?
-    public private(set) var busy = false
+    public private(set) var busy = false { didSet { capturer?.working = planning || busy } }
     public private(set) var stopped = false
-    private var planning = false
+    private var planning = false { didSet { capturer?.working = planning || busy } }
     private var takeoverPending = false
     var acceptsTakeover: Bool {
         config.interruptsOnInput && !takeoverPending && !stopped &&
@@ -405,6 +405,7 @@ public final class ClientSession {
             }
         }
         c.seq = max(c.seq, lastFrameSeq)
+        c.working = planning || busy
         return c
     }
 
@@ -510,6 +511,7 @@ public final class ClientSession {
     /// model task: the title may be model text, so it is never remembered.
     public func sendText(_ text: String, replay: Bool = false) {
         resumeInput()
+        capturer?.lookWhereTheUserIs()
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
 
@@ -580,6 +582,7 @@ public final class ClientSession {
 
     /// Push to talk pressed (not Live, which streams continuously).
     public func beginTalk() {
+        capturer?.lookWhereTheUserIs()
         talk.begin(keeping: config.onDeviceSpeech != nil)
     }
 

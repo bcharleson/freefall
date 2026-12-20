@@ -46,7 +46,7 @@ def test_report_counts_ends_loops_and_latency(tmp_path):
     assert d["stages_ms"]["inference"] == {"n": 3, "p50": 200, "p95": 300, "max": 300}
     assert d["model"]["input_tokens"] == 10
     worst = d["trouble"][-1]
-    assert worst["title"] == "open a tab" and worst["repeated"] == {"press cmd+t": 3}
+    assert worst["title"] == "task 1" and worst["repeated"] == {"press cmd+t": 3}
     assert d["hands_free"]["decisions"] == {"ignore: not addressed": 1, "request: named": 1}
     assert d["requests_ms"]["hands-free"]["reply"]["p50"] == 2500
     assert (d["no_reply"], d["ended"]) == (1, 2)
@@ -69,4 +69,44 @@ def test_report_skips_old_logs_and_survives_an_empty_folder(tmp_path, capsys):
     assert report.build(tmp_path, days=0)["tasks"]["total"] == 3
     assert main(["report", str(tmp_path)]) == 0
     assert main(["report", str(tmp_path / "none")]) == 1
-    assert "Keep a detailed log" in capsys.readouterr().err
+    assert "Settings > Telemetry" in capsys.readouterr().err
+
+
+def test_report_counts_tools_checks_and_the_users_own_wait(tmp_path):
+    write(
+        tmp_path / "s_2.jsonl",
+        {"type": "task_start", "t": 1.0, "task_id": 1, "provider": "ollama:small"},
+        line("click 1 2", dispatch=40) | {"extra": {"verdict": "allow", "risk_ms": 12}},
+        line("click 3 4", dispatch=60) | {"extra": {"error": "stale_target: the label changed"}},
+        line('type "abc"', dispatch=3000) | {"extra": {"verdict": "deny"}},
+        {"type": "confirm", "t": 2.0, "ms": 2900, "approved": False},
+        {"type": "run_done", "t": 3.0, "status": "done"},
+    )
+    d = report.build(tmp_path)
+    click, typed = d["tools"]
+    assert (click["verb"], click["calls"], click["failed"], click["errors"]) == ("click", 2, 1, {"stale_target": 1})
+    assert typed["errors"] == {"refused": 1}
+    assert d["safety_check_ms"]["p50"] == 12 and d["your_answer_ms"]["p50"] == 2900
+    assert "stale_target 1" in report.text(d)
+
+
+def test_report_compares_models(tmp_path):
+    def task(model, ttft, ms, status, seconds):
+        return [
+            {"type": "task_start", "t": 0.0, "task_id": 1, "provider": model},
+            {"type": "turn_done", "t": 1.0, "ttft_ms": ttft, "ms": ms},
+            {"type": "run_done", "t": seconds, "status": status},
+        ]
+
+    write(
+        tmp_path / "s_3.jsonl",
+        *task("anthropic:fast", 400, 900, "done", 2.0),
+        *task("ollama:slow", 4000, 9000, "max_turns", 30.0),
+        *task("anthropic:fast", 600, 1100, "done", 3.0),
+        {"type": "task_start", "t": 40.0, "task_id": 9, "instant": "scroll"},
+    )
+    d = report.build(tmp_path)
+    slow, fast = d["models"]  # slowest first token first
+    assert (slow["model"], slow["tasks"], slow["finished"]) == ("ollama:slow", 1, 0)
+    assert (fast["model"], fast["tasks"], fast["finished"], fast["first_token_ms"]["n"]) == ("anthropic:fast", 2, 2, 2)
+    assert "ollama:slow" in report.text(d)

@@ -135,7 +135,9 @@ final class AppState: ObservableObject {
     static var store = UserDefaults.standard
     /// Where task memory lives; `--self-test` points it at its own folder.
     static var memoryDirectory = MemoryStore.defaultDirectory
-    static let shared = AppState(memory: MemoryStore(directory: memoryDirectory))
+    /// Telemetry goes here; shots and the self-test never touch the user's own.
+    static var telemetryFolder = EventLog.defaultFolder
+    static let shared = AppState(memory: MemoryStore(directory: memoryDirectory), telemetryFolder: telemetryFolder)
 
     @Published var mode: InputMode {
         didSet {
@@ -164,6 +166,17 @@ final class AppState: ObservableObject {
             if !pickingFirstModel { providerPickedForMe = false }  // a typed model is kept at the next launch too
         }
     }
+    /// Model servers the user added (Settings > Models); keys are in the Keychain.
+    @Published var endpoints: [ModelEndpoint] {
+        didSet { defaults.set(try? JSONEncoder().encode(endpoints), forKey: "modelEndpoints") }
+    }
+    @Published var endpointID: String { didSet { defaults.set(endpointID, forKey: "modelEndpoint") } }
+    /// The Keychain for endpoint keys; replaced in tests.
+    var saveEndpointKey: (_ key: String, _ account: String) -> Bool = { key, account in
+        key.isEmpty ? KeychainStore.delete(account: account) || !KeychainStore.has(account: account)
+            : KeychainStore.save(key, account: account)
+    }
+    var forgetEndpointKey: (String) -> Void = { KeychainStore.delete(account: $0) }
     /// The provider came from `ModelChoice.firstWorking`, not from the user,
     /// so a better one found later (a Codex sign-in, a pulled Ollama model)
     /// may replace it. Any choice the user makes clears it.
@@ -240,18 +253,41 @@ final class AppState: ObservableObject {
     /// Shows the disclosure window (set by the app delegate).
     var showDisclosure: () -> Void = {}
 
-    /// Settings > General: what was asked, each step and its timing, in
-    /// ~/Library/Logs/Freefall/sessions on this Mac. Off until turned on.
-    @Published var detailedLog: Bool {
+    /// Settings > Telemetry: for people working on Freefall. Telemetry exists
+    /// only inside it, so turning it off stops the recording too.
+    @Published var developerMode: Bool {
         didSet {
-            defaults.set(detailedLog, forKey: "detailedLog")
-            guard detailedLog != oldValue else { return }
-            eventLog = detailedLog ? EventLog() : nil
+            defaults.set(developerMode, forKey: "developerMode")
+            if !developerMode, telemetryOn { telemetryOn = false }
+        }
+    }
+    /// Steps, timings and tool names (never words) in `telemetryFolder` on
+    /// this Mac. Off until turned on, and only in Developer mode.
+    @Published var telemetryOn: Bool {
+        didSet {
+            defaults.set(telemetryOn, forKey: "detailedLog")  // its first name
+            guard telemetryOn != oldValue else { return }
+            eventLog = telemetryOn ? EventLog(folder: telemetryFolder) : nil
             requestClock = RequestClock()
             brainSettingsChanged()  // the brain takes the folder when it starts
         }
     }
-    private var eventLog: EventLog?
+    /// The menu opens Settings at a pane.
+    @Published var settingsPane: SettingsView.Pane?
+    let telemetryFolder: URL
+    @Published var telemetry: TelemetrySummary?
+    /// How far back Settings and the menu look.
+    @Published var telemetryDays = 7.0 { didSet { refreshTelemetry() } }
+    /// Read off the main thread; only while Developer mode shows it.
+    func refreshTelemetry() {
+        guard developerMode else { return }
+        let (folder, days) = (telemetryFolder, telemetryDays)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let summary = TelemetrySummary.read(folder, days: days)
+            DispatchQueue.main.async { if self?.telemetryDays == days { self?.telemetry = summary } }
+        }
+    }
+    private(set) var eventLog: EventLog?
     private var requestClock = RequestClock()
 
     @Published var autoStartBrain: Bool { didSet { defaults.set(autoStartBrain, forKey: "autoStartBrain") } }
@@ -411,7 +447,7 @@ final class AppState: ObservableObject {
     var readPermissions: () -> InputReadiness.Permissions = { PermissionsModel.current }
     /// Models Ollama has pulled on this Mac (loopback only, no proxy); replaced in tests.
     lazy var listOllamaModels: (@escaping ([String]) -> Void) -> Void = { [unowned self] done in
-        AppState.pulledOllamaModels(baseURL: self.localBaseURL, done: done)
+        AppState.pulledOllamaModels(baseURL: self.brainBaseURL(vendor: "ollama"), done: done)
     }
     /// `codex login status` into `chatgptSignIn`; replaced in tests (no process runs).
     lazy var checkCodexSignIn: (@escaping () -> Void) -> Void = { [unowned self] done in
@@ -460,14 +496,16 @@ final class AppState: ObservableObject {
     private var audioWarningShowing = false
     static let noAudioWarning = "No microphone audio"
     var confirmStarted: [String: Date] = [:]
+    private var connectBegan = 0.0
     /// The brain session task and command ids belong to (set on connect).
     var brainSession: String?
 
     /// `store`: where settings persist (default: `AppState.store`, read once here).
     init(store: UserDefaults = AppState.store, memory: MemoryStore = MemoryStore(),
          loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
-         mic: any MicrophoneStreaming = MicStreamer()) {
+         mic: any MicrophoneStreaming = MicStreamer(), telemetryFolder: URL = EventLog.defaultFolder) {
         self.defaults = store
+        self.telemetryFolder = telemetryFolder
         self.memory = memory
         self.loginItem = loginItem
         self.microphones = microphones
@@ -535,7 +573,13 @@ final class AppState: ObservableObject {
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
-        detailedLog = d.bool(forKey: "detailedLog")  // off unless turned on
+        // Off unless turned on. A log turned on before Developer mode existed keeps running.
+        let recording = d.bool(forKey: "detailedLog")
+        let developer = d.object(forKey: "developerMode") as? Bool ?? recording
+        developerMode = developer
+        telemetryOn = developer && recording
+        endpoints = d.data(forKey: "modelEndpoints").flatMap { try? JSONDecoder().decode([ModelEndpoint].self, from: $0) } ?? []
+        endpointID = d.string(forKey: "modelEndpoint") ?? ""
         voiceLocal = d.bool(forKey: "voiceLocal")
         voiceLanguage = d.string(forKey: "voiceLanguage") ?? ""
         // Answers are written on screen; speaking them is opt-in (off until turned on).
@@ -557,7 +601,7 @@ final class AppState: ObservableObject {
         }
         if talkMoved { talkMovedNote = SystemShortcuts.movedNote() }
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
-        eventLog = detailedLog ? EventLog() : nil
+        eventLog = telemetryOn ? EventLog(folder: telemetryFolder) : nil
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
     }
@@ -579,10 +623,53 @@ final class AppState: ObservableObject {
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
     var brainArguments: [String] {
         BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments
-            + (detailedLog ? ["--runs-dir", EventLog.defaultFolder.path] : [])
+            + (endpointInUse?.serveArguments ?? [])
+            + (telemetryOn ? ["--runs-dir", telemetryFolder.path] : [])
     }
 
-    // MARK: - Detailed log
+    // MARK: - Custom endpoints
+
+    /// The endpoint the brain runs; nil with any other provider.
+    var endpointInUse: ModelEndpoint? {
+        guard provider == ModelEndpoint.providerName else { return nil }
+        guard var e = endpoints.first(where: { $0.id == endpointID }) else { return nil }
+        if !model.isEmpty { e.model = model }
+        return e
+    }
+
+    func useEndpoint(_ e: ModelEndpoint) {
+        endpointID = e.id
+        provider = ModelEndpoint.providerName
+        model = e.model
+        applyBrainSettings()
+    }
+
+    /// Adds it, or replaces the one with its id. `key`: "" deletes the saved
+    /// key, nil keeps it, except that a key never follows the endpoint to
+    /// another server. False when the Keychain refused: nothing changed.
+    func saveEndpoint(_ e: ModelEndpoint, key: String?) -> Bool {
+        let moved = endpoints.first { $0.id == e.id }.map { $0.origin != e.origin } ?? false
+        if let key = key ?? (moved ? "" : nil), !saveEndpointKey(key, e.keyAccount) { return false }
+        AppState.keyPresence.clear()
+        if let i = endpoints.firstIndex(where: { $0.id == e.id }) { endpoints[i] = e } else { endpoints.append(e) }
+        if endpointInUse?.id == e.id { useEndpoint(e) }
+        return true
+    }
+
+    /// A model typed next to the provider; an endpoint keeps it as its own.
+    func modelTyped() {
+        if let e = endpointInUse, let i = endpoints.firstIndex(where: { $0.id == e.id }) { endpoints[i].model = e.model }
+        applyBrainSettings()
+    }
+
+    /// Not for the one in use: which model gets the screen next is the user's to say.
+    func removeEndpoint(_ e: ModelEndpoint) {
+        guard endpointInUse?.id != e.id else { return }
+        endpoints.removeAll { $0.id == e.id }
+        forgetEndpointKey(e.keyAccount)
+    }
+
+    // MARK: - Telemetry
 
     func log(_ type: String, _ fields: [String: Any] = [:]) { eventLog?.write(type, fields) }
 
@@ -627,8 +714,8 @@ final class AppState: ObservableObject {
                               baseURL: { self.brainBaseURL(vendor: $0) })
     }
 
-    /// Where the Local (Ollama) model runs, as the brain will read it.
-    var localBaseURL: String? { brainBaseURL(vendor: "ollama") }
+    /// Where the Local (Ollama) model or the custom endpoint runs, as the brain will read it.
+    var localBaseURL: String? { brainBaseURL(vendor: provider == ModelEndpoint.providerName ? "custom" : "ollama") }
 
     /// What the connected brain says its safety checker is
     /// (`session.created.decider`); nil before it says so.
@@ -650,7 +737,8 @@ final class AppState: ObservableObject {
     /// its config file); nil for the company's own API. The onboarding key
     /// check sends the key there, as the brain will.
     func brainBaseURL(vendor: String) -> String? {
-        Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+        if vendor == "custom", let endpointInUse { return endpointInUse.cleanAddress }
+        return Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
     }
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
@@ -724,6 +812,7 @@ final class AppState: ObservableObject {
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
         BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+            + (endpointInUse.map { [$0.keyAccount] } ?? [])
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -781,6 +870,7 @@ final class AppState: ObservableObject {
         reconnectWork = nil
         let attempt = UUID()
         connectionAttempt = attempt
+        connectBegan = CACurrentMediaTime()
         session?.close()
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
@@ -853,7 +943,7 @@ final class AppState: ObservableObject {
         let accounts = self.brainAccounts
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          keys: { ModelEndpoint.brainKeys(read(accounts)) }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a
@@ -987,6 +1077,11 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.status = .connected
             self.brainSession = created.session
+            let system = ProcessInfo.processInfo.operatingSystemVersion
+            self.log("connected", ["ms": Int((CACurrentMediaTime() - self.connectBegan) * 1000), "run": created.session,
+                                   "version": Freefall.version, "macos": "\(system.majorVersion).\(system.minorVersion)",
+                                   "model": self.providerSpec, "mode": self.effectiveMode.rawValue,
+                                   "capture": self.captureMode.rawValue, "spoken": self.voiceOn])
             self.brainReportsVoiceLocal = created.voice_local
             self.brainReportsDecider = created.decider
             // An older brain reports its planner and checker but not `stt`:
@@ -1032,6 +1127,7 @@ final class AppState: ObservableObject {
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
+            self.log("disconnected", ["lost": lost])
             self.status = .unreachable(why)
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
@@ -1061,6 +1157,7 @@ final class AppState: ObservableObject {
             self?.commandDone(c, out)
         }
         s.events.error = { [weak self] e in
+            self?.log("error", ["error": e.code])
             if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
@@ -1426,6 +1523,25 @@ final class AppState: ObservableObject {
         overlay.model.set(state: .thinking)
     }
 
+    // MARK: - Leaving this Mac
+
+    /// Locked, asleep or another account in front: nobody is watching, and
+    /// the lock screen is not for Freefall to see, hear or type in. The task
+    /// stops and every microphone closes. Live does not come back by itself:
+    /// it streams to a company, so the user turns it on again.
+    func userLeft() {
+        stopListening()
+        stop()
+        endLive(notify: true)
+        handsFree.userLeft()
+        log("away")
+    }
+
+    func userReturned() {
+        handsFree.userReturned()
+        log("back")
+    }
+
     // MARK: - Companion: microphone, answer, memory
 
     /// The saved microphone when it is connected; nil = system default.
@@ -1546,7 +1662,13 @@ final class AppState: ObservableObject {
 
     func taskUpdated(_ t: TaskUpdated) {
         if eventLog != nil, t.startedByUser {
-            requestClock.task(t.task_id, state: t.state, title: t.title, now: CACurrentMediaTime()).forEach { log($0.type, $0.fields) }
+            requestClock.task(t.task_id, state: t.state, title: t.title, now: CACurrentMediaTime()).forEach {
+                // The brain's log for this session has the same name, so the two join.
+                log($0.type, $0.fields.merging(["run": brainSession ?? "", "model": providerSpec]) { a, _ in a })
+            }
+            if t.state == "done" || t.state == "stopped" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.refreshTelemetry() }
+            }
         }
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
         // Task ids restart with each brain session; this set is cleared on connect.

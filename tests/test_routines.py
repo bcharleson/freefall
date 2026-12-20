@@ -126,7 +126,7 @@ def test_save_then_replay_uses_the_current_elements_and_zero_planner_requests(tm
             assert all(c["mode"] == "dry-run" for c in second.commands)
             assert len(second.data("computer.safety.finished")) == len(second.data("clock.report")) == 2
             events = read_run(second.session.telemetry.path)
-            assert [e["type"] for e in events] == ["task_start", "run_done"]
+            assert [e["type"] for e in events] == ["session", "task_start", "run_done"]
             assert events[-1]["turns"] == 0 and events[-1]["commands"] == 2
             assert len(planner.calls) == 1
 

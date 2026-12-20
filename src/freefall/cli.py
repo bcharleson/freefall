@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__, app_status
-from .config import Config, ConfigError, load_config, split_spec
+from .config import ENDPOINT_FORMATS, Config, ConfigError, load_config, split_spec
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -97,7 +97,12 @@ def _config_from_args(args) -> Config:
         "stt_language": getattr(args, "stt_language", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
+        "endpoint_format": getattr(args, "endpoint_format", None),
+        "reasoning_effort": getattr(args, "reasoning_effort", None),
+        "max_tokens": getattr(args, "max_tokens", None),
     }
+    if getattr(args, "endpoint_url", None):
+        overrides["base_urls"] = {"custom": args.endpoint_url}
     extra = {"app_provider": args.app_provider} if getattr(args, "app_provider", None) else {}
     cfg = load_config(getattr(args, "config", None), overrides, **extra)
     from .audio.stt import normalize_language
@@ -126,6 +131,7 @@ def _key_vendor(spec: str) -> str | None:
         "lmstudio",
         "vllm",
         "openai-compatible",
+        "custom",
         "whisper-local",
         "chatgpt",
         "codex",
@@ -1345,7 +1351,7 @@ def cmd_replay(args) -> int:
             fields = {k: ev.get(k) for k in ActionTiming.__dataclass_fields__}
             timings.append(ActionTiming(**fields))
         elif kind == "run_done":
-            emit(f"[{ev['t']:7.3f}] {ev['status']}: {ev.get('summary', '')}")
+            emit(f"[{ev['t']:7.3f}] {ev['status']}: {ev.get('summary') or ev.get('instant') or ''}")
     if timings:
         emit("\n" + timing_table(timings))
     return 1 if incomplete else 0
@@ -1356,7 +1362,7 @@ def cmd_report(args) -> int:
 
     folder = Path(args.runs).expanduser() if args.runs else report.APP_LOGS
     if not folder.is_dir():
-        print(f"no logs in {folder}. Turn on Settings > General > Keep a detailed log on this Mac.", file=sys.stderr)
+        print(f"no logs in {folder}. Turn on Developer mode and telemetry in Settings > Telemetry.", file=sys.stderr)
         return 1
     data = report.build(folder, days=args.days)
     print(json.dumps(data, indent=2, ensure_ascii=False) if args.json else report.text(data))
@@ -1573,6 +1579,10 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SPEC",
         help="the app's model choice: used unless the config file or the environment sets provider",
     )
+    serve.add_argument("--endpoint-url", metavar="URL", help="address of the custom:<model> endpoint")
+    serve.add_argument("--endpoint-format", choices=ENDPOINT_FORMATS, help="what that endpoint speaks")
+    serve.add_argument("--reasoning-effort", metavar="LEVEL", help="sent to OpenAI-compatible servers, e.g. none, low")
+    serve.add_argument("--max-tokens", type=int, help="longest reply per turn")
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")

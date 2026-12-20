@@ -9,7 +9,10 @@ import Testing
         m.followPointer = false
         let tip = m.pose.tip
         let view = OverlayRootView(model: m, origin: CGPoint(x: tip.x - 300, y: tip.y - 150), size: CGSize(width: 600, height: 300))
-        let image = try #require(ImageRenderer(content: view).cgImage)
+        // With nothing at all to draw, ImageRenderer can hand back an earlier
+        // picture's surface uncleared: a trace of a background (not counted
+        // below) makes it draw every time.
+        let image = try #require(ImageRenderer(content: view.background(Color.black.opacity(0.02))).cgImage)
         let rep = NSBitmapImageRep(cgImage: image)
         var n = 0
         for y in 0..<rep.pixelsHigh { for x in 0..<rep.pixelsWide where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.05 { n += 1 } }

@@ -271,6 +271,9 @@ public struct DrawItem: Identifiable, Equatable, Sendable {
     public var window: UInt32?
     /// Follows an accessibility element (the client re-reads its frame).
     public var onElement = false
+    /// Where the user dragged a card or the answer to: its top-left corner.
+    public var dragged: CGPoint?
+    public var isCard: Bool { spec.shape == .card || spec.shape == .answer }
     public var name: String? { spec.id }
     public var keep: Bool { until == .infinity }
 
@@ -392,6 +395,41 @@ public struct DrawBoard: Equatable, Sendable {
 
     public mutating func setPlace(id: String, _ place: DrawPlacement) {
         if let i = items.firstIndex(where: { $0.id == id }) { items[i].place = place }
+    }
+
+    /// The user dragged a drawing by (dx, dy). It lets go of the element it
+    /// followed and stays until cleared: someone who arranges a note wants it.
+    /// `card`: where a card is now.
+    public mutating func drag(id: String, dx: Double, dy: Double, card: CGPoint? = nil) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        if items[i].isCard {
+            guard let from = items[i].dragged ?? card else { return }
+            items[i].dragged = CGPoint(x: from.x + dx, y: from.y + dy)
+        } else {
+            items[i].place = items[i].place.offsetBy(dx: dx, dy: dy)
+            items[i].onElement = false
+        }
+        items[i].until = .infinity
+    }
+
+    /// "Keep on screen": no fading.
+    public mutating func hold(id: String) {
+        if let i = items.firstIndex(where: { $0.id == id }) { items[i].until = .infinity }
+    }
+
+    /// A display went away: what was drawn on it goes, and a card dragged
+    /// there comes back to where it would have been.
+    public mutating func fit(displays: [CGRect]) -> [DrawItem] {
+        guard !displays.isEmpty else { return [] }
+        for i in items.indices {
+            if let d = items[i].dragged, !displays.contains(where: { $0.contains(d) }) { items[i].dragged = nil }
+        }
+        let gone = items.filter { it in
+            if it.spec.shape == .answer, it.spec.nums.isEmpty, it.spec.element == nil { return false }  // shown where the pointer is
+            return !displays.contains { $0.contains(it.place.anchor) || $0.intersects(it.place.rect) }
+        }
+        items.removeAll { it in gone.contains { $0.id == it.id } }
+        return gone
     }
 
     /// The window went away (closed, minimized): its drawings go too.

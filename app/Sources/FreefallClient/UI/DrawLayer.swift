@@ -77,6 +77,9 @@ enum DrawMetrics {
     /// Where a card or the answer sits, in global points.
     static func cardRect(for item: DrawItem, bounds: CGRect, pointer: CGPoint) -> CGRect {
         let text = item.spec.text ?? ""
+        if let at = item.dragged {
+            return CGRect(origin: at, size: item.spec.shape == .answer ? answerEstimate(text) : cardSize(text, icon: item.spec.icon))
+        }
         if item.spec.shape == .answer {
             let size = answerEstimate(text)
             let target: CGRect? = item.spec.nums.isEmpty && item.spec.element == nil ? nil
@@ -163,7 +166,6 @@ extension DrawItem {
         }
     }
 
-    var isCard: Bool { spec.shape == .card || spec.shape == .answer }
 }
 
 /// Every drawing on one display, at one moment. Pure: the live overlay and

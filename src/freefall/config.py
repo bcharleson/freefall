@@ -31,6 +31,8 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "deepseek": ["DEEPSEEK_API_KEY"],
     "vercel": ["AI_GATEWAY_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
+    # The endpoint set up in Settings > Models; only ever sent to its address.
+    "custom": ["FREEFALL_ENDPOINT_KEY"],
     # Optional Bearer key for authenticated Ollama-compatible gateways (stock
     # local Ollama runs without one; public #1276, #1283). Only Ollama's own
     # variable: a key meant for another OpenAI-compatible server never goes
@@ -42,6 +44,9 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     # Bearer key of a dexter-server started with DEXTER_SERVER_KEY (optional).
     "dexter": ["FREEFALL_DEXTER_KEY"],
 }
+
+# What a custom endpoint speaks (providers/custom.py).
+ENDPOINT_FORMATS = ("openai-chat", "openai-responses", "anthropic", "gemini")
 
 DEFAULT_BASE_URLS: dict[str, str] = {
     "openai": "https://api.openai.com/v1",
@@ -123,6 +128,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
+        "endpoint_format",
     }
 )
 
@@ -284,6 +290,8 @@ class Config:
     # "none" to turn thinking off on a server that thinks by default. "" =
     # not sent. OpenRouter, DeepSeek and Vercel never send it.
     reasoning_effort: str = ""
+    # The format of `custom:<model>`; its address is base_urls.custom.
+    endpoint_format: str = "openai-chat"
 
     # storage
     runs_dir: str = "runs"

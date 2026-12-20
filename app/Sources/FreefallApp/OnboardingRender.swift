@@ -112,6 +112,7 @@ enum OnboardingRender {
         guard let store = UserDefaults(suiteName: suite) else { return false }
         store.removePersistentDomain(forName: suite)
         AppState.store = store
+        AppState.telemetryFolder = out.appendingPathComponent("telemetry", isDirectory: true)
         HistoryStore.enabled = false
         defer { store.removePersistentDomain(forName: suite) }
         let state = AppState.shared

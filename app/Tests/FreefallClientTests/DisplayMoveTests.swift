@@ -143,4 +143,81 @@ import Testing
         #expect(moved([(-200, 20, 300, 40)]) == nil)  // straddling the original display
         #expect(moved([(1000, 1000, 40, 30)]) == nil)  // off every display
     }
+
+    // MARK: whole-screen mode
+
+    func screenCapturer() throws -> (ScreenCapturer, Box) {
+        let box = Box()
+        let c = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { box.frames.append($0) }
+        c.display = Self.first
+        c.fullDisplay = Self.first
+        c.secureFields = { _ in .mask([]) }
+        c.pointerDisplay = { 1 }
+        c.show = { dest, done in
+            box.requests.append(dest)
+            box.pending = done
+        }
+        return (c, box)
+    }
+
+    /// The bug: the display the pointer was on at connect was watched for the
+    /// whole session, so a request made on the other one was about the wrong screen.
+    @Test func aRequestOnTheOtherDisplayIsAboutThatDisplay() throws {
+        let (c, box) = try screenCapturer()
+        try frame(c)
+        #expect(box.frames.last?.display.id == 1)
+        c.pointerDisplay = { 2 }
+        c.lookWhereTheUserIs()
+        drain(c)
+        #expect(box.requests == [2])
+        let before = box.frames.count
+        try frame(c)  // changing over: this picture may be of either display
+        #expect(box.frames.count == before)
+        try answer(box, .init(full: Self.second, area: Self.second, filter: nil))
+        drain(c)
+        try frame(c)
+        #expect(box.frames.last?.display.id == 2)
+    }
+
+    @Test func itFollowsBetweenTasksButNotAPointerPassingThrough() throws {
+        let (c, box) = try screenCapturer()
+        c.pointerDisplay = { 2 }
+        try frame(c)
+        #expect(box.requests.isEmpty)  // just arrived: maybe only crossing
+        try frame(c)
+        #expect(box.requests == [2])
+    }
+
+    @Test func aRunningTaskStaysOnItsDisplay() throws {
+        let (c, box) = try screenCapturer()
+        c.working = true
+        c.pointerDisplay = { 2 }
+        c.lookWhereTheUserIs()
+        drain(c)
+        try frame(c)
+        try frame(c)
+        #expect(box.requests.isEmpty && box.frames.last?.display.id == 1)
+    }
+
+    @Test func aChangeThatFailsKeepsTheDisplayItHad() throws {
+        let (c, box) = try screenCapturer()
+        c.pointerDisplay = { 2 }
+        c.lookWhereTheUserIs()
+        drain(c)
+        try answer(box, nil)
+        drain(c)
+        c.pointerDisplay = { 1 }
+        try frame(c)
+        #expect(box.frames.last?.display.id == 1)
+    }
+
+    /// Private mode follows its app, never the pointer.
+    @Test func privateModeIgnoresThePointer() throws {
+        let (c, box) = try capturer()
+        c.pointerDisplay = { 2 }
+        c.show = { dest, _ in box.requests.append(dest) }
+        c.lookWhereTheUserIs()
+        drain(c)
+        #expect(box.requests.isEmpty)
+    }
 }

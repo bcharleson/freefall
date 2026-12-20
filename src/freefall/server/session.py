@@ -15,7 +15,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant
+from .. import __version__, draw, instant
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -389,7 +389,16 @@ class Session:
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
 
-            self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
+            self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id, content=False)
+            self.telemetry.event(
+                "session",
+                version=__version__,
+                platform=sys.platform,
+                provider=cfg.provider,
+                decider=cfg.decider,
+                stt=cfg.stt,
+                wall=round(time.time(), 3),
+            )
 
     async def emit(self, kind, **data):
         if self.ws is not None:
@@ -1139,7 +1148,6 @@ class Session:
                 "task_start",
                 task_id=t.id,
                 mode=self.mode,
-                title=t.title[:300],
                 wall=round(time.time(), 3),  # `t` counts from the brain's start
                 provider=provider or self.cfg.provider,
             )
@@ -1449,7 +1457,7 @@ class Session:
             for timing in timings:
                 safe = replace(timing, command=kind, extra={}, headers_t=None, line_start_t=None)
                 self.telemetry.event("timing", **safe.to_dict())
-            self.telemetry.event("run_done", status=status, summary=kind, turns=0, commands=len(timings))
+            self.telemetry.event("run_done", status=status, instant=kind, turns=0, commands=len(timings))
         except OSError:
             log("Could not record instant command timings")
 

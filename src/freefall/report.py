@@ -8,7 +8,9 @@ Reads two kinds of JSONL from one folder, and nothing else:
   decided, and how long each request took from the user's last word to the
   first thing on screen and the first action.
 
-A line that cannot be read ends that file, never the report.
+Both are read through telemetry_filter.py, so words an earlier version or
+`freefall run` wrote are never shown. A line that cannot be read ends that
+file, never the report.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .telemetry import RunRecordError, iter_run
+from .telemetry_filter import ContentFilter
 
 APP_LOGS = Path.home() / "Library/Logs/Freefall/sessions"
 GOOD = {"done", "asked"}
@@ -47,9 +50,10 @@ def _stat(values: list[float]) -> dict[str, float] | None:
 
 def _events(path: Path) -> list[dict[str, Any]]:
     out = []
+    clean = ContentFilter()
     try:
         for e in iter_run(path):
-            out.append(e)
+            out.append(clean(e))
     except (RunRecordError, OSError):
         pass  # an interrupted last write: keep what came before it
     return out
@@ -64,7 +68,7 @@ def _tasks(path: Path, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if kind == "task_start":
             cur = {
                 "log": path.name,
-                "title": e.get("title") or f"instant: {e.get('instant', '?')}",
+                "title": f"instant {e['instant']}" if e.get("instant") else f"task {e.get('task_id', '?')}",
                 "instant": bool(e.get("instant")),
                 "mode": e.get("mode"),
                 "provider": e.get("provider"),
@@ -74,7 +78,10 @@ def _tasks(path: Path, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "turns": 0,
                 "lines": Counter(),
                 "clocks": [],
+                "tools": [],
+                "confirms": [],
                 "ttft": [],
+                "turn_ms": [],
                 "tokens": [0, 0],
                 "notes": Counter(),
             }
@@ -85,11 +92,16 @@ def _tasks(path: Path, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             cur["turns"] += 1
             if isinstance(e.get("ttft_ms"), (int, float)):
                 cur["ttft"].append(e["ttft_ms"])
+            if isinstance(e.get("ms"), (int, float)):
+                cur["turn_ms"].append(e["ms"])
             for i, k in enumerate(("input_tokens", "output_tokens")):
                 cur["tokens"][i] += e.get(k) or 0
         elif kind == "timing":
-            cur["lines"][str(e.get("command"))] += 1
+            cur["lines"][(e.get("same"), str(e.get("command")))] += 1
             cur["clocks"].append(e.get("clocks") or {})
+            cur["tools"].append(_tool(e))
+        elif kind == "confirm":
+            cur["confirms"].append(e.get("ms") or 0)
         elif kind == "run_done":
             cur["status"] = str(e.get("status"))
             cur["error"] = e.get("error")
@@ -97,6 +109,54 @@ def _tasks(path: Path, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         elif kind in ("repeat_skipped", "rejected", "provider_error", "turn_retry", "interrupt", "done_check"):
             cur["notes"][kind] += 1
     return tasks
+
+
+def _tool(e: dict[str, Any]) -> dict[str, Any]:
+    """One command: what it was, how it ended, and how long after the model
+    wrote it the app had it. Waiting for the user to confirm counts there too."""
+    extra = e.get("extra") or {}
+    failed = extra.get("error") or ("refused" if extra.get("verdict") == "deny" else None)
+    return {
+        "verb": str(e.get("command")).split(" ")[0],
+        "failed": failed,
+        "ms": (e.get("clocks") or {}).get("dispatch"),
+        "check_ms": extra.get("risk_ms"),
+    }
+
+
+def _tools(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    for verb, n in Counter(c["verb"] for c in calls).most_common():
+        mine = [c for c in calls if c["verb"] == verb]
+        errors = Counter(c["failed"] for c in mine if c["failed"])
+        out.append(
+            {
+                "verb": verb,
+                "calls": n,
+                "failed": sum(errors.values()),
+                "errors": dict(errors),
+                "ms": _stat([c["ms"] for c in mine if isinstance(c["ms"], (int, float))]),
+            }
+        )
+    return out
+
+
+def _models(planned: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per model, the slowest first token first: which one needs work."""
+    out = []
+    for name in {str(t["provider"]) for t in planned if t["provider"]}:
+        mine = [t for t in planned if t["provider"] == name]
+        out.append(
+            {
+                "model": name,
+                "tasks": len(mine),
+                "finished": sum(t["status"] in GOOD for t in mine),
+                "first_token_ms": _stat([x for t in mine for x in t["ttft"]]),
+                "turn_ms": _stat([x for t in mine for x in t["turn_ms"]]),
+                "seconds": _stat([t["seconds"] for t in mine if "seconds" in t]),
+            }
+        )
+    return sorted(out, key=lambda m: (-(m["first_token_ms"] or {"p50": -1})["p50"], m["model"]))
 
 
 def build(folder: str | Path, days: float = 7, now: float | None = None) -> dict[str, Any]:
@@ -114,14 +174,18 @@ def build(folder: str | Path, days: float = 7, now: float | None = None) -> dict
 
     planned = [t for t in tasks if not t["instant"]]
     clocks = [c for t in planned for c in t["clocks"]]
+    calls = [c for t in tasks for c in t["tools"]]
     stages = {k: _stat([c[k] for c in clocks if isinstance(c.get(k), (int, float))]) for k in STAGES}
     trouble = []
     for t in tasks:
-        loops = {line: n for line, n in t["lines"].most_common() if n >= REPEATED}
+        loops: Counter[str] = Counter()
+        for (_, line), n in t["lines"].items():
+            if n >= REPEATED:
+                loops[line] = max(loops[line], n)
         if t["status"] not in GOOD or loops:
             trouble.append(
                 {k: t.get(k) for k in ("title", "status", "error", "seconds", "turns", "log", "wall")}
-                | {"repeated": loops, "notes": dict(t["notes"])}
+                | {"repeated": dict(loops.most_common()), "notes": dict(t["notes"])}
             )
 
     heard = [e for e in app if e["type"] == "heard"]
@@ -149,7 +213,11 @@ def build(folder: str | Path, days: float = 7, now: float | None = None) -> dict
             "input_tokens": sum(t["tokens"][0] for t in tasks),
             "output_tokens": sum(t["tokens"][1] for t in tasks),
         },
+        "models": _models(planned),
         "stages_ms": stages,
+        "tools": _tools(calls),
+        "safety_check_ms": _stat([c["check_ms"] for c in calls if isinstance(c["check_ms"], (int, float))]),
+        "your_answer_ms": _stat([ms for t in tasks for ms in t["confirms"]]),
         "requests_ms": marks,
         "no_reply": sum(not e.get("replied") for e in ends),
         "ended": len(ends),
@@ -179,6 +247,18 @@ def text(d: dict[str, Any]) -> str:
     out += ["", "Planned tasks", head, _row("length", t["seconds"], "s"), _row("turns", t["turns"], "")]
     out += ["", "Each step", head, _row("model's first token", d["model"]["first_token_ms"])]
     out += [_row(name, d["stages_ms"][k]) for k, name in STAGES.items()]
+    out += [_row("safety check", d["safety_check_ms"]), _row("you answer a confirm", d["your_answer_ms"])]
+    if d["models"]:
+        out += ["", "Models, slowest first", f"  {'':<38}{'tasks':>6}{'done':>6}{'first token':>13}{'turn':>10}"]
+        for m in d["models"]:
+            ms = [f"{s['p50']:,.0f} ms" if s else "-" for s in (m["first_token_ms"], m["turn_ms"])]
+            out.append(f"  {m['model']:<38}{m['tasks']:>6}{m['finished']:>6}{ms[0]:>13}{ms[1]:>10}")
+    if d["tools"]:
+        out += ["", "Tool calls", f"  {'':<22}{'calls':>9}{'failed':>9}{'typical':>9}"]
+        for x in d["tools"]:
+            ms = f"{x['ms']['p50']:>9,.0f} ms" if x["ms"] else f"{'-':>9}"
+            why = "  " + ", ".join(f"{k} {n}" for k, n in x["errors"].items()) if x["errors"] else ""
+            out.append(f"  {x['verb']:<22}{x['calls']:>9}{x['failed']:>9}{ms}{why}")
     for via, marks in d["requests_ms"].items():
         start = "your last word" if via == "hands-free" else "the request"
         out += ["", f"From {start} ({via})", head] + [_row(name, marks[k]) for k, name in MARKS.items()]

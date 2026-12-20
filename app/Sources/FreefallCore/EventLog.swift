@@ -1,15 +1,27 @@
 import Foundation
 
-/// The detailed log the user can turn on (Settings > General): one JSON line
-/// per event, in a folder only this user can read, kept for 30 days. The brain
-/// writes its own files next to these; `freefall report` reads both. Nothing
-/// here is ever sent anywhere.
+/// Telemetry the user can turn on (Settings > Telemetry): one JSON line per
+/// event, in a folder only this user can read, kept for 30 days. The brain
+/// writes its own files next to these; `TelemetrySummary` and `freefall report`
+/// read both. Nothing here is ever sent anywhere.
+///
+/// It holds what happened and how long it took, never words: text is kept only
+/// in the fields of `codes`, and only when it looks like one (the brain's half
+/// is telemetry_filter.py).
 public final class EventLog: @unchecked Sendable {
     public static let keepDays = 30.0
 
     public static var defaultFolder: URL {
         FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Logs/Freefall/sessions", isDirectory: true)
+    }
+
+    /// Fields whose values are the app's own words ("hands-free", "not addressed").
+    static let codes: Set<String> = ["via", "what", "state", "action", "why", "task", "run", "model", "mode", "error",
+                                     "version", "macos", "capture"]
+
+    static func isCode(_ s: String) -> Bool {
+        s.range(of: "^[A-Za-z0-9][A-Za-z0-9_.:/+ -]{0,79}$", options: .regularExpression) != nil
     }
 
     public let folder: URL
@@ -29,7 +41,10 @@ public final class EventLog: @unchecked Sendable {
     }
 
     public func write(_ type: String, _ fields: [String: Any] = [:], at date: Date = Date()) {
-        var record = fields
+        var record = fields.filter { key, value in
+            if let s = value as? String { return Self.codes.contains(key) && Self.isCode(s) }
+            return value is NSNumber
+        }
         record["type"] = type
         record["wall"] = (date.timeIntervalSince1970 * 1000).rounded() / 1000
         guard JSONSerialization.isValidJSONObject(record),
@@ -77,7 +92,7 @@ public struct RequestClock {
         let via: String
         let start: Double
         var task: String?
-        var marks: Set<String> = []
+        var marks: [String: Int] = [:]
     }
 
     private var open: Open?
@@ -88,14 +103,16 @@ public struct RequestClock {
     public mutating func begin(via: String, text: String, saidAt: Double? = nil, now: Double) -> [Event] {
         let cut = finish("replaced", now: now)
         open = Open(via: via, start: saidAt ?? now)
-        return cut + [("request", ["via": via, "text": text])]
+        return cut + [("request", ["via": via, "words": text.split(whereSeparator: \.isWhitespace).count])]
     }
 
     /// The first time `what` happens for this request; nil after that.
     public mutating func mark(_ what: String, now: Double) -> Event? {
-        guard var o = open, o.marks.insert(what).inserted else { return nil }
+        guard var o = open, o.marks[what] == nil else { return nil }
+        let ms = Self.ms(now - o.start)
+        o.marks[what] = ms
         open = o
-        return ("mark", ["via": o.via, "what": what, "ms": Self.ms(now - o.start)])
+        return ("mark", ["via": o.via, "what": what, "ms": ms])
     }
 
     /// A task the user started changed state. A task with no request before it
@@ -120,8 +137,11 @@ public struct RequestClock {
     private mutating func finish(_ state: String, now: Double) -> [Event] {
         guard let o = open else { return [] }
         open = nil
-        return [("mark", ["via": o.via, "what": "end", "ms": Self.ms(now - o.start), "state": state,
-                          "replied": o.marks.contains("reply")])]
+        var end: [String: Any] = ["via": o.via, "what": "end", "ms": Self.ms(now - o.start), "state": state,
+                                  "replied": o.marks["reply"] != nil]
+        end["task"] = o.task
+        end["reply_ms"] = o.marks["reply"]
+        return [("mark", end)]
     }
 
     static func ms(_ seconds: Double) -> Int { Int((seconds * 1000).rounded()) }

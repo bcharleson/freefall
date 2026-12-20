@@ -98,7 +98,7 @@ struct ModelPicksNote: View {
 
     var lines: [String] {
         let p = BrainLaunch.provider(named: provider)
-        guard !p.scripted, provider != "Local" || picks.providers["ollama"] != nil else { return [] }
+        guard !p.scripted, p.vendor != "custom", provider != "Local" || picks.providers["ollama"] != nil else { return [] }
         return picks.lines(vendor: p.vendor, providerName: p.name, model: model ?? p.defaultModel)
     }
 

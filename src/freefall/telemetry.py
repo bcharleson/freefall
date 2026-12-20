@@ -2,7 +2,9 @@
 
 One file per session under `runs/`. Each line is a JSON object with `t`
 (session seconds), `type` and fields. Frames are not stored, only their
-sizes and timestamps. Typed text is stored, so treat runs/ as private.
+sizes and timestamps. `freefall run` stores typed text, so treat runs/ as
+private. An app session (`content=False`) stores no words at all, only what
+telemetry_filter.py allows.
 """
 
 from __future__ import annotations
@@ -17,11 +19,20 @@ from pathlib import Path
 from typing import Any
 
 from .clock import SessionClock
+from .telemetry_filter import ContentFilter
 
 
 class Telemetry:
-    def __init__(self, runs_dir: str | Path, clock: SessionClock, session_id: str | None = None, enabled: bool = True):
+    def __init__(
+        self,
+        runs_dir: str | Path,
+        clock: SessionClock,
+        session_id: str | None = None,
+        enabled: bool = True,
+        content: bool = True,
+    ):
         self.clock = clock
+        self._filter = None if content else ContentFilter()
         self.session_id = session_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.enabled = enabled
         self.path: Path | None = None
@@ -39,6 +50,8 @@ class Telemetry:
         if not self._fh:
             return
         rec = {"t": round(self.clock.now(), 4), "type": type_, **fields}
+        if self._filter:
+            rec = self._filter(rec)
         self._fh.write(json.dumps(rec, default=str) + "\n")
         self._fh.flush()
 
