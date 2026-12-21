@@ -384,6 +384,7 @@ class Session:
         self.confirming = None  # the key of the confirmation the user has open
         self.time_limit = None  # the running task's asyncio.timeout
         self.after = None  # starts what the user said once the task in hand has ended
+        self.afters = set()  # every such start still waiting: Stop cancels them all
         self.planning = None  # the Brain of the running task, for draw.event feedback
         self.draw_notes = []  # draw.event feedback that arrived between tasks (next task's hints)
         self.guard_refresh = None
@@ -1157,6 +1158,8 @@ class Session:
                 await self.emit("error", code="task", message=error_text(exc)[:300])
 
         self.after = asyncio.create_task(go())
+        self.afters.add(self.after)
+        self.after.add_done_callback(self.afters.discard)
 
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, hint=None):
         """user=True only for tasks the user started in the app (typed, spoken,
@@ -1764,7 +1767,7 @@ class Session:
                 # Live `task stop` tool runs this and must finish it).
                 tools = self.live.cancel_tools()
             self.fresh_after = self.clock.now()
-            for job in (self.transcription, self.after, self.job):
+            for job in (self.transcription, *self.afters, self.job):
                 if job and not job.done() and job != asyncio.current_task():
                     job.cancel()
                     cancelled.append(job)

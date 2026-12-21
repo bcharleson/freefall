@@ -113,10 +113,12 @@ enum ConnectionStatus: Equatable { case off, connecting, connected, unreachable(
 struct MenuBarActivity {
     let label: BuddyState
     let microphoneOpen: Bool
+    /// Hands-free is listening on this Mac (its audio stays here).
+    var handsFree = false
 
     var displayLabel: BuddyState {
         guard label == .idle || label == .listening else { return label }
-        return microphoneOpen ? .listening : .idle
+        return microphoneOpen || handsFree ? .listening : .idle
     }
 
     var isActive: Bool {
@@ -757,7 +759,10 @@ final class AppState: ObservableObject {
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
 
     var menuBarActivity: MenuBarActivity {
-        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live)
+        // "Paused" with no task to resume is what a Stop leaves: nothing is held.
+        let shown = label == .paused && !resumable ? .idle : label
+        return MenuBarActivity(label: status == .connected ? shown : .idle, microphoneOpen: listening || live,
+                               handsFree: handsFree.on)
     }
 
     /// The streaming indicator line, while connected.

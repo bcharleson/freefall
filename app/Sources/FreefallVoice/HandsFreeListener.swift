@@ -26,18 +26,29 @@ public enum HandsFreeModel {
         root.appendingPathComponent("silero-vad-coreml/silero-vad-unified-256ms-v6.0.0.mlmodelc", isDirectory: true)
     }
 
+    /// What `loadAccurate` opens. Not `AsrModels.modelsExist`: it wants the
+    /// files of FluidAudio's newest download, and FluidVoice's older one, which
+    /// loads fine, failed it, so hands-free fell back to the small model unseen.
+    static let readerFiles = ["Preprocessor.mlmodelc", "Encoder.mlmodelc", "Decoder.mlmodelc", "JointDecision.mlmodelc"]
+
     public static var hasAccurate: Bool {
-        AsrModels.modelsExist(at: readerDirectory, version: .v2) && FileManager.default.fileExists(atPath: detectorFile.path)
+        let here = { (url: URL) in FileManager.default.fileExists(atPath: url.path) }
+        return readerFiles.allSatisfy { here(readerDirectory.appendingPathComponent($0)) }
+            && ["parakeet_vocab.json", "vocab.json"].contains { here(readerDirectory.appendingPathComponent($0)) }
+            && here(detectorFile)
     }
     static var hasLive: Bool {
         required.allSatisfy { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
     }
     public static var isInstalled: Bool { hasAccurate || hasLive }
 
+    /// Told why the full-size model did not load, before the small one is used.
+    nonisolated(unsafe) public static var onFallback: ((Error) -> Void)?
+
     /// The best one here. A full-size model that does not load leaves the small one.
     static func load(endOfSpeechMs: Int) async throws -> any SentenceSource {
         if hasAccurate {
-            do { return try await loadAccurate() } catch where hasLive {}
+            do { return try await loadAccurate() } catch where hasLive { onFallback?(error) }
         }
         guard hasLive else { throw HandsFreeError.modelMissing }
         let config = MLModelConfiguration()

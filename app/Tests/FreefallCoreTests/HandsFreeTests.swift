@@ -120,8 +120,11 @@ import Testing
         gate.sleep()
         #expect(gate.hear("Wait.", busy: true, now: 1) == .pause)
         #expect(gate.hear("Freefall, hold on", busy: true, now: 1) == .pause)
-        #expect(gate.hear("Resume.", busy: false, paused: true, now: 90) == .resume)
+        #expect(gate.hear("Resume.", busy: false, paused: true, now: 90) == .ignore)  // a video, perhaps
         #expect(gate.hear("Freefall, keep going", busy: false, paused: true, now: 90) == .resume)
+        gate.needsWakeWord = false
+        #expect(gate.hear("Resume.", busy: false, paused: true, now: 91) == .resume)
+        gate.needsWakeWord = true
         #expect(gate.hear("Stop.", busy: false, paused: true, now: 90) == .stop)
         #expect(gate.hear("continue", busy: false, now: 90) == .ignore)
     }

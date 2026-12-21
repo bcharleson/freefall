@@ -102,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         state.handsFree.openSettings = { [weak self] in self?.openSettingsWindow() }
         if state.handsFree.showPill { bar.orderFrontRegardless() }
+        state.handsFree.restore()
         awayWatch = AwayWatch(left: { [state] in state.userLeft() }, back: { [state] in state.userReturned() })
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening)

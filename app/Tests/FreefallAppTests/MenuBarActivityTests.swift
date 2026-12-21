@@ -1,3 +1,4 @@
+import Foundation
 import FreefallClient
 import Testing
 @testable import FreefallApp
@@ -29,4 +30,18 @@ func tasksKeepTheirStatusWithTheMicClosed(label: BuddyState) {
     #expect(closed.displayLabel == .paused)
     #expect(!closed.isActive)
     #expect(open.isActive)
+}
+
+@Test func handsFreeListeningShowsAsListening() {
+    #expect(MenuBarActivity(label: .idle, microphoneOpen: false, handsFree: true).displayLabel == .listening)
+    #expect(MenuBarActivity(label: .working, microphoneOpen: false, handsFree: true).displayLabel == .working)
+}
+
+@MainActor @Test func aStopIsReadyNotPaused() {
+    let s = AppState(store: UserDefaults(suiteName: "menu-\(UUID())")!)
+    s.status = .connected
+    s.label = .paused  // what the brain says after Stop
+    #expect(s.menuBarActivity.displayLabel == .idle)
+    s.resumable = true  // the user paused a task
+    #expect(s.menuBarActivity.displayLabel == .paused)
 }

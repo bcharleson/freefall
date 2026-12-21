@@ -114,3 +114,12 @@ import Testing
 }
 
 private extension AVAudioFile { var duration: Double { Double(length) / fileFormat.sampleRate } }
+
+/// Loads the full-size model the way the app does. Off unless FREEFALL_VOICE_LOAD is set.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["FREEFALL_VOICE_LOAD"] != nil))
+func accurateModelLoads() async throws {
+    #expect(HandsFreeModel.hasAccurate)
+    do { _ = try await HandsFreeModel.loadAccurate() } catch {
+        Issue.record("loadAccurate: \(error) [\((error as NSError).domain) \((error as NSError).code)]")
+    }
+}

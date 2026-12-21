@@ -161,3 +161,18 @@ def test_stop_during_a_confirmation_leaves_none_open(monkeypatch):
     as_brain_host(monkeypatch, "macos")
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     run(monkeypatch, scenario, ["press cmd+delete", 'done "ok"'], mode="background")
+
+
+def test_stop_cancels_every_waiting_follow_up(monkeypatch):
+    async def scenario(ws, s, planner):
+        never = asyncio.get_running_loop().create_future()
+        s.job = asyncio.ensure_future(never)  # an instant command still running
+        s.start_after("first")
+        s.start_after("second")
+        waiting = set(s.afters)
+        assert len(waiting) == 2
+        await s.stop()
+        await asyncio.sleep(0)
+        assert all(t.cancelled() or t.done() for t in waiting) and not s.afters
+
+    run(monkeypatch, scenario, ["wait"])

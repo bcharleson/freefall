@@ -183,14 +183,17 @@ public struct WakeGate: Equatable {
             why = named != nil ? "named" : "busy"
             return .pause
         }
-        if paused, HandsFree.resumeWords.contains(words) {
-            why = named != nil ? "named" : "paused"
-            return .resume
-        }
         // Its own voice first: a reply can say "Freefall" too.
         if echo.repeats(HandsFree.normalized(heard), now: now) {
             why = "own voice"
             return .ignore
+        }
+        // Stop and pause only ever hold things back; resume hands the mouse back,
+        // so "keep going" from a video must not: it needs the name, like a request.
+        if paused, HandsFree.resumeWords.contains(words),
+           named != nil || (listening(now: now) && !echo.speaking(now: now)) {
+            why = named != nil ? "named" : "no name needed"
+            return .resume
         }
         guard named != nil || (listening(now: now) && !echo.speaking(now: now)) else {
             why = listening(now: now) ? "while speaking" : followUpOpen(now: now) ? "other sound playing" : "not addressed"

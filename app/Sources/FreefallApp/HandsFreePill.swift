@@ -52,6 +52,8 @@ final class HandsFreeController: ObservableObject {
     var openSettings: () -> Void = {}
     static let wakeWordKey = "handsFreeNeedsWakeWord"
     static let pillKey = "handsFreePill"
+    /// The user left hands-free on: it is on again when Freefall next starts.
+    static let onKey = "handsFreeOn"
 
     var on: Bool { phase == .starting || phase == .listening }
     var modelInstalled: Bool { HandsFreeModel.isInstalled }
@@ -83,11 +85,14 @@ final class HandsFreeController: ObservableObject {
         listener.onUtterance = { [weak self] text in self?.finished(text) }
         listener.onLevel = { [weak self] level in self?.level = level }
         listener.onFailed = { [weak self] error in
-            self?.turnOff()
+            self?.turnOff(remember: false)
             self?.phase = .failed(error.localizedDescription)
             self?.state.log("mic_failed", ["error": HandsFreeController.code(error)])
         }
         otherAudio.onChange = { [weak self] _ in self?.refreshAwake() }
+        HandsFreeModel.onFallback = { [weak self] error in
+            Task { @MainActor in self?.state.log("speech_model_fallback", ["error": HandsFreeController.code(error)]) }
+        }
         // Spoken replies come back through the microphone: cancel them only while they are on.
         state.$voiceOn.removeDuplicates().dropFirst().sink { [weak self] speaks in
             guard let self, self.phase == .listening else { return }
@@ -130,6 +135,7 @@ final class HandsFreeController: ObservableObject {
             return
         }
         if state.live { state.endLive(notify: true) }
+        defaults.set(true, forKey: Self.onKey)
         if state.status != .connected && state.status != .connecting { state.connect() }
         open(cancellingEcho: state.voiceOn)
     }
@@ -166,7 +172,12 @@ final class HandsFreeController: ObservableObject {
 
     func userLeft() {
         resumesOnReturn = on
-        turnOff()
+        turnOff(remember: false)
+    }
+
+    /// At launch: on again if the user left it on.
+    func restore() {
+        if defaults.bool(forKey: Self.onKey), HandsFreeModel.isInstalled, state.disclosureAccepted { turnOn() }
     }
 
     func userReturned() {
@@ -175,7 +186,9 @@ final class HandsFreeController: ObservableObject {
         resume()
     }
 
-    func turnOff() {
+    /// remember: false when the Mac locks, so it is on again at the next launch.
+    func turnOff(remember: Bool = true) {
+        if remember { defaults.set(false, forKey: Self.onKey) }
         if phase == .listening { state.log("mic_off") }
         listener.stop()
         phase = .off
@@ -558,7 +571,7 @@ struct HandsFreeRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             main
-            if controller.on {
+            if controller.modelInstalled {
                 Toggle("Only when I say \"Freefall\" first", isOn: $controller.needsWakeWord)
                     .toggleStyle(.checkbox).controlSize(.small)
                     .font(T.caption).foregroundStyle(P.ink2)
