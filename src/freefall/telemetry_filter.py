@@ -21,7 +21,7 @@ from .commands import VERB_ALIASES, VERBS
 # Fields whose values are the code's own words (a mode, a model, a status).
 CODES = frozenset(
     "type mode provider decider stt status instant verdict skipped risk_backend backend result via what state action "
-    "task_id cmd_id run version platform".split()
+    "task_id cmd_id run version platform speech_model".split()
 )
 COMMANDS = frozenset({"command", "line", "raw"})
 # Short fixed phrases, only in these events ("not addressed", "user input").

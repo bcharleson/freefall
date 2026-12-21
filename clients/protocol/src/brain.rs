@@ -88,6 +88,16 @@ pub struct InputTextAppend {
     /// not transcribe: handled as speech.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spoken: Option<bool>,
+    /// Said while a task may be running: that task takes it, if there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<bool>,
+}
+
+/// Hold the running task before its next step, or go on with it.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TaskPause {
+    pub paused: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -374,6 +384,7 @@ pub enum ClientEvent {
     TaskActivate(TaskAction),
     TaskDismiss(TaskAction),
     TaskFinish(TaskAction),
+    TaskPause(TaskPause),
     ConfirmReply(ConfirmReply),
     ClientState(ClientState),
     FrameMeta(FrameMeta),
@@ -412,6 +423,7 @@ impl ClientEvent {
             ev::TASK_ACTIVATE => ClientEvent::TaskActivate(d(kind, data)?),
             ev::TASK_DISMISS => ClientEvent::TaskDismiss(d(kind, data)?),
             ev::TASK_FINISH => ClientEvent::TaskFinish(d(kind, data)?),
+            ev::TASK_PAUSE => ClientEvent::TaskPause(d(kind, data)?),
             ev::CONFIRM_REPLY => ClientEvent::ConfirmReply(d(kind, data)?),
             ev::CLIENT_STATE => ClientEvent::ClientState(d(kind, data)?),
             ev::FRAME_META => ClientEvent::FrameMeta(d(kind, data)?),
@@ -439,6 +451,7 @@ impl ClientEvent {
             ClientEvent::TaskActivate(_) => ev::TASK_ACTIVATE,
             ClientEvent::TaskDismiss(_) => ev::TASK_DISMISS,
             ClientEvent::TaskFinish(_) => ev::TASK_FINISH,
+            ClientEvent::TaskPause(_) => ev::TASK_PAUSE,
             ClientEvent::ConfirmReply(_) => ev::CONFIRM_REPLY,
             ClientEvent::ClientState(_) => ev::CLIENT_STATE,
             ClientEvent::FrameMeta(_) => ev::FRAME_META,

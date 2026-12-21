@@ -25,6 +25,7 @@ pub mod ev {
     pub const TASK_ACTIVATE: &str = "task.activate";
     pub const TASK_DISMISS: &str = "task.dismiss";
     pub const TASK_FINISH: &str = "task.finish";
+    pub const TASK_PAUSE: &str = "task.pause";
     pub const CONFIRM_REPLY: &str = "confirm.reply";
     pub const CLIENT_STATE: &str = "client.state";
     pub const FRAME_META: &str = "media.frame.meta";
@@ -66,6 +67,7 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::TASK_ACTIVATE,
     ev::TASK_DISMISS,
     ev::TASK_FINISH,
+    ev::TASK_PAUSE,
     ev::CONFIRM_REPLY,
     ev::CLIENT_STATE,
     ev::FRAME_META,
@@ -353,6 +355,9 @@ pub struct LabelUpdated {
     pub label: String,
     #[serde(default)]
     pub detail: Option<String>,
+    /// With "Paused": the task is held, and task.pause can resume it.
+    #[serde(default)]
+    pub resumable: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]

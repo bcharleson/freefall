@@ -31,11 +31,13 @@ enum Shots {
         if argv.contains("--developer") { sampleTelemetry(state) }
         let w: NSWindow
         switch name {
-        case "pill", "pill-on", "pill-reply", "pill-working":
+        case "pill", "pill-on", "pill-reply", "pill-working", "pill-paused":
             state.mode = .drive
             state.label = name == "pill-working" ? .working : .idle
             if name == "pill-reply" { state.handsFree.show("The address bar is at the top, just right of the reload button.") }
             if name == "pill-on" { state.handsFree.phase = .listening }
+            if name == "pill-paused" { state.handsFree.phase = .listening; state.label = .paused; state.resumable = true }
+            if name == "pill-working" { state.handsFree.phase = .listening; state.label = .working }
             w = HandsFreePanel(controller: state.handsFree, state: state, defaults: AppState.store)
         case "settings-models", "settings-models-edit":
             let cloud = ModelEndpoint(name: "Team gateway", format: .anthropic, address: "https://models.example.com/v1", model: "claude-haiku-5-5")

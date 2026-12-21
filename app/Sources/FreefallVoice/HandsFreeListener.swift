@@ -3,9 +3,10 @@ import CoreML
 import FluidAudio
 import Foundation
 
-/// Where hands-free voice finds its model: the streaming Parakeet model that
-/// FluidVoice (or anything else built on FluidAudio) already downloaded. Freefall
-/// reads it in place and never downloads or changes it.
+/// Where hands-free voice finds its models: the Parakeet models that FluidVoice
+/// (or anything else built on FluidAudio) already downloaded. Freefall reads them
+/// in place and never downloads or changes them. The full-size one with its voice
+/// detector is used when both are there, else the small streaming one.
 public enum HandsFreeModel {
     /// The FluidAudio model folder in Application Support, the one FluidVoice uses.
     public static var root: URL {
@@ -20,12 +21,47 @@ public enum HandsFreeModel {
 
     static let required = ["streaming_encoder.mlmodelc", "decoder.mlmodelc", "joint_decision.mlmodelc", "vocab.json"]
 
-    public static var isInstalled: Bool {
+    static var readerDirectory: URL { root.appendingPathComponent("parakeet-tdt-0.6b-v2-coreml", isDirectory: true) }
+    static var detectorFile: URL {
+        root.appendingPathComponent("silero-vad-coreml/silero-vad-unified-256ms-v6.0.0.mlmodelc", isDirectory: true)
+    }
+
+    public static var hasAccurate: Bool {
+        AsrModels.modelsExist(at: readerDirectory, version: .v2) && FileManager.default.fileExists(atPath: detectorFile.path)
+    }
+    static var hasLive: Bool {
         required.allSatisfy { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
+    }
+    public static var isInstalled: Bool { hasAccurate || hasLive }
+
+    /// The best one here. A full-size model that does not load leaves the small one.
+    static func load(endOfSpeechMs: Int) async throws -> any SentenceSource {
+        if hasAccurate {
+            do { return try await loadAccurate() } catch where hasLive {}
+        }
+        guard hasLive else { throw HandsFreeError.modelMissing }
+        let config = MLModelConfiguration()
+        config.computeUnits = .cpuAndNeuralEngine
+        let live = StreamingEouAsrManager(configuration: config, chunkSize: .ms160, eouDebounceMs: endOfSpeechMs)
+        try await live.loadModels(from: directory)
+        return await LiveSource(live: live)
+    }
+
+    static func loadAccurate() async throws -> AccurateSource {
+        let models = try AsrModels.loadLocal(from: readerDirectory, version: .v2)
+        let reader = AsrManager(config: .default, models: models)
+        try await reader.loadModels(models)
+        // The first run is slow while the Neural Engine sets up: not on a real sentence.
+        var state = try TdtDecoderState()
+        _ = try? await reader.transcribe([Float](repeating: 0, count: 32_000), decoderState: &state)
+        let config = MLModelConfiguration()
+        config.computeUnits = .cpuOnly  // tiny; leaves the Neural Engine to the reader
+        let detector = VadManager(vadModel: try await MLModel.load(contentsOf: detectorFile, configuration: config))
+        return AccurateSource(detector: detector, reader: reader)
     }
 
     public static let missingMessage =
-        "Hands-free needs FluidVoice's streaming speech model. Open FluidVoice, pick the Parakeet realtime (EOU) model once, then turn hands-free on again."
+        "Hands-free needs a speech model from FluidVoice. Open FluidVoice, pick Parakeet TDT v2 (or the Parakeet realtime model) once, then turn hands-free on again."
 }
 
 public enum HandsFreeError: LocalizedError {
@@ -48,13 +84,14 @@ public enum HandsFreeError: LocalizedError {
 /// State changes only on the main thread; the audio tap and model callbacks hop there.
 public final class HandsFreeListener: @unchecked Sendable {
     public var onPartial: ((String) -> Void)?
-    public var onUtterance: ((String) -> Void)?
+    public var onUtterance: ((HeardSentence) -> Void)?
     public var onLevel: ((Double) -> Void)?
     /// The microphone stopped by itself (headphones came or went) and did not come back.
     public var onFailed: ((Error) -> Void)?
 
     public private(set) var running = false
-    /// Milliseconds of silence after speech before a sentence counts as finished.
+    /// Milliseconds of silence after speech before a sentence counts as
+    /// finished, for the small streaming model. The full-size one: SentenceEnd.
     public var endOfSpeechMs = 900
     /// While true the microphone stays open but nothing is transcribed (push to
     /// talk is held). On resume the model starts a fresh sentence.
@@ -66,7 +103,7 @@ public final class HandsFreeListener: @unchecked Sendable {
                 pausedValue = newValue
                 return was && !newValue
             }
-            if resumed, let asr { Task { await asr.reset() } }
+            if resumed, let source { Task { await source.reset() } }
         }
     }
     private var pausedValue = false
@@ -78,7 +115,7 @@ public final class HandsFreeListener: @unchecked Sendable {
     private var wanted = false
     /// Apple's echo canceller is on the open microphone.
     public private(set) var cancelsEcho = false
-    private var asr: StreamingEouAsrManager?
+    private var source: (any SentenceSource)?
     private var feeder: Task<Void, Never>?
     private var feed: AsyncStream<AVAudioPCMBuffer>.Continuation?
 
@@ -97,33 +134,22 @@ public final class HandsFreeListener: @unchecked Sendable {
         guard !running else { return }
         guard HandsFreeModel.isInstalled else { throw HandsFreeError.modelMissing }
 
-        let manager: StreamingEouAsrManager
-        if let asr {
-            manager = asr
-            await manager.reset()
+        let source: any SentenceSource
+        if let loaded = self.source {
+            source = loaded
+            await source.reset()
         } else {
-            let config = MLModelConfiguration()
-            config.computeUnits = .cpuAndNeuralEngine
-            manager = StreamingEouAsrManager(configuration: config, chunkSize: .ms160, eouDebounceMs: endOfSpeechMs)
-            try await manager.loadModels(from: HandsFreeModel.directory)
-            asr = manager
-        }
-        await manager.setPartialCallback { [weak self] text in
-            DispatchQueue.main.async { self?.onPartial?(text) }
-        }
-        await manager.setEouCallback { [weak self] text in
-            DispatchQueue.main.async { self?.onUtterance?(text) }
-            // The next sentence starts from nothing; audio after the end is kept.
-            Task { try? await manager.rearm(keepTranscript: false) }
+            source = try await HandsFreeModel.load(endOfSpeechMs: endOfSpeechMs)
+            self.source = source
         }
 
         if cancellingEcho {
-            do { return try open(manager, cancellingEcho: true) } catch {}
+            do { return try open(source, cancellingEcho: true) } catch {}
         }
-        try open(manager, cancellingEcho: false)
+        try open(source, cancellingEcho: false)
     }
 
-    private func open(_ manager: StreamingEouAsrManager, cancellingEcho: Bool) throws {
+    private func open(_ source: any SentenceSource, cancellingEcho: Bool) throws {
         let engine = AVAudioEngine()
         let input = engine.inputNode
         if cancellingEcho {
@@ -157,13 +183,24 @@ public final class HandsFreeListener: @unchecked Sendable {
         }
         feed = continuation
         // One task feeds the model in order; the actor does the work off main.
-        feeder = Task.detached(priority: .userInitiated) {
+        let converter = AudioConverter()
+        feeder = Task.detached(priority: .userInitiated) { [weak self] in
             for await buffer in stream {
                 if Task.isCancelled { break }
-                _ = try? await manager.process(audioBuffer: buffer)
+                guard let samples = try? converter.resampleBuffer(buffer) else { continue }
+                let events = await source.feed(samples)
+                guard !events.isEmpty else { continue }
+                DispatchQueue.main.async { events.forEach { self?.tell($0) } }
             }
         }
         running = true
+    }
+
+    private func tell(_ event: SentenceEvent) {
+        switch event {
+        case .partial(let text): onPartial?(text)
+        case .sentence(let sentence): onUtterance?(sentence)
+        }
     }
 
     /// The audio device changed under the microphone: open it again on the new one.
@@ -196,7 +233,7 @@ public final class HandsFreeListener: @unchecked Sendable {
         feeder?.cancel()
         feeder = nil
         onLevel?(0)
-        if let asr { Task { await asr.reset() } }
+        if let source { Task { await source.reset() } }
     }
 }
 

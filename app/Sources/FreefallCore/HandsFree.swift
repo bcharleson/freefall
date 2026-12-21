@@ -1,7 +1,7 @@
 import Foundation
 
 /// Hands-free voice: the decisions about what was heard, with no audio or
-/// model in them. The listening itself (FluidVoice's streaming Parakeet model,
+/// model in them. The listening itself (FluidVoice's Parakeet models,
 /// on this Mac) is in FreefallVoice; the pill and its switch are in the app.
 public enum HandsFree {
     /// What to do with one finished utterance.
@@ -10,6 +10,8 @@ public enum HandsFree {
         case request(String)
         /// Stop the running task (the same as the Stop button).
         case stop
+        /// Hold the running task, or go on with the held one.
+        case pause, resume
         /// Only its name was said: the next sentence is the request.
         case awake
         /// Not a request: filler, noise, talk not meant for Freefall, or its own voice.
@@ -18,6 +20,16 @@ public enum HandsFree {
 
     /// Single words that end the running task when said on their own.
     static let stopWords: Set<String> = ["stop", "cancel", "halt", "abort", "nevermind", "never mind", "stop it", "stop that"]
+    /// For the running task, and for a paused one. Otherwise they are requests
+    /// ("Freefall, pause" with a video playing).
+    static let pauseWords: Set<String> = ["pause", "wait", "hold on", "hold it", "pause it", "wait a second", "wait a minute"]
+    static let resumeWords: Set<String> = ["resume", "continue", "go on", "carry on", "go ahead", "keep going", "unpause"]
+
+    /// How a short "stop" is misheard. Taken only for a running task or right after the name.
+    static let nearStops: Set<String> = ["stock", "stops", "stopped"]
+
+    /// Not requests on their own, but answers when Freefall has just asked something.
+    static let answers: Set<String> = ["yes", "yeah", "no", "okay", "ok", "right"]
 
     /// Utterances that are never a request.
     static let fillers: Set<String> = [
@@ -38,6 +50,16 @@ public enum HandsFree {
     /// Near misses it writes for a clear "Freefall". Not everyday words, and taken
     /// only where a name belongs: first, or after a greeting.
     static let nearNames: [[String]] = [["threefall"], ["three", "fall"], ["freeball"], ["freefor"], ["free", "force"]]
+    /// Near misses in a noisy room that are everyday words too ("free for lunch?"):
+    /// the name only when a command or a question follows.
+    static let everydayNames: [[String]] = [
+        ["free", "for"], ["free", "four"], ["free", "full"], ["free", "fold"], ["three", "four"], ["pre", "fall"], ["prefall"],
+    ]
+    static let commandStarts: Set<String> = [
+        "open", "close", "click", "press", "type", "scroll", "search", "find", "go", "show", "play", "pause", "stop", "cancel",
+        "copy", "paste", "write", "reply", "send", "create", "make", "turn", "switch", "move", "select", "rename", "delete",
+        "circle", "highlight", "point", "read", "summarize", "what", "what's", "where", "which", "who", "how", "can", "could",
+    ]
     static let greetings: Set<String> = ["hey", "hay", "hi", "ok", "okay"]
     /// What "Hey" turns into in front of the name ("pay freefall scroll down").
     /// No "the", "this" or "in": "the free fall" is talk about one.
@@ -69,6 +91,10 @@ public enum HandsFree {
         var end = name(names + nearNames, at: 0)
         if end == nil, let first = said.first, leadIns.contains(first) {
             end = name(greetings.contains(first) ? names + nearNames : names, at: 1)
+        }
+        if end == nil, let near = name(everydayNames, at: 0) ?? (greetings.contains(said.first ?? "") ? name(everydayNames, at: 1) : nil),
+           near < said.count, commandStarts.contains(said[near]) || verbs[said[near]] != nil {
+            end = near
         }
         guard let end else { return nil }
         if end < said.count, notAName.contains(said[end]) { return nil }
@@ -121,6 +147,8 @@ public struct WakeGate: Equatable {
     public private(set) var why = ""
     /// The running task was asked for by voice: its end opens the follow-up window.
     private var asked = false
+    /// Freefall's last words were a question.
+    private var askedUser = false
 
     public init(needsWakeWord: Bool = true) { self.needsWakeWord = needsWakeWord }
 
@@ -140,15 +168,24 @@ public struct WakeGate: Equatable {
     /// Whether the next sentence is taken without the name.
     public func listening(now: Double) -> Bool { !needsWakeWord || awakeUntil(now: now) != nil }
 
-    /// One finished sentence. `busy`: a task is running.
-    public mutating func hear(_ heard: String, busy: Bool, now: Double) -> HandsFree.Action {
+    /// One finished sentence. `busy`: a task is running; `paused`: one is held.
+    public mutating func hear(_ heard: String, busy: Bool, paused: Bool = false, now: Double) -> HandsFree.Action {
         let named = HandsFree.addressed(heard)
         let text = named ?? heard.trimmingCharacters(in: .whitespacesAndNewlines)
         let words = HandsFree.normalized(text)
-        if HandsFree.isStop(words), busy || named != nil || listening(now: now) {
+        let nearStop = HandsFree.nearStops.contains(words) && (busy || named != nil)
+        if HandsFree.isStop(words) || nearStop, busy || paused || named != nil || listening(now: now) {
             sleep()
             why = named != nil ? "named" : busy ? "busy" : "follow-up"
             return .stop
+        }
+        if busy, HandsFree.pauseWords.contains(words) {
+            why = named != nil ? "named" : "busy"
+            return .pause
+        }
+        if paused, HandsFree.resumeWords.contains(words) {
+            why = named != nil ? "named" : "paused"
+            return .resume
         }
         // Its own voice first: a reply can say "Freefall" too.
         if echo.repeats(HandsFree.normalized(heard), now: now) {
@@ -160,15 +197,16 @@ public struct WakeGate: Equatable {
             return .ignore
         }
         why = named != nil ? "named" : needsWakeWord ? "follow-up" : "no name needed"
-        if named != nil, HandsFree.isFiller(words) {
+        if named != nil, HandsFree.isFiller(words), !(askedUser && HandsFree.answers.contains(words)) {
             namedUntil = now + Self.afterName
             return .awake
         }
-        if HandsFree.isFiller(words) {
+        if HandsFree.isFiller(words), !(askedUser && HandsFree.answers.contains(words)) {
             why = "filler"
             return .ignore
         }
         asked = true
+        askedUser = false
         namedUntil = nil
         open(for: Self.followUp, now: now)
         return .request(text)
@@ -182,8 +220,14 @@ public struct WakeGate: Equatable {
         open(for: Self.followUp, now: max(now, echo.spokenUntil ?? now))
     }
 
+    /// Freefall said something: after a question "yes" and "no" are answers.
+    public mutating func freefallSaid(_ text: String) {
+        askedUser = text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
+    }
+
     /// Back to needing the name.
     public mutating func sleep() {
+        askedUser = false
         openUntil = nil
         namedUntil = nil
         asked = false

@@ -36,7 +36,7 @@ def create(model: str, config):
     elif kind == "anthropic":
         from .anthropic import AnthropicProvider
 
-        provider = AnthropicProvider(model, key or NO_KEY, url)
+        provider = AnthropicProvider(model, key or NO_KEY, url, config.reasoning_effort)
     elif kind == "gemini":
         from .gemini import GeminiProvider
 

@@ -94,6 +94,51 @@ import Testing
 
     // MARK: Stop, filler, its own voice
 
+    @Test(arguments: [
+        ("Free for, scroll down.", "scroll down."), ("Free four, what is on my screen?", "what is on my screen?"),
+        ("Pre-fall, reply to Sam", "reply to Sam"), ("Hey, free for, open Safari", "open Safari"),
+    ])
+    func aNameMisheardInNoiseCountsBeforeACommand(_ said: String, _ request: String) {
+        #expect(hear(said) == .request(request))
+    }
+
+    @Test(arguments: ["Free for lunch tomorrow?", "Free for all", "Three four five", "free full"])
+    func theSameWordsInTalkDoNot(_ said: String) {
+        #expect(hear(said) == .ignore)
+    }
+
+    @Test func aMisheardStopStillStops() {
+        #expect(hear("Freefall, stock.") == .stop)
+        #expect(hear("Stock.", busy: true) == .stop)
+        #expect(hear("stock") == .ignore)
+        #expect(hear("Freefall, stock prices") == .request("stock prices"))
+    }
+
+    @Test func pauseAndResumeAreForATask() {
+        var gate = WakeGate()
+        #expect(gate.hear("Freefall, pause.", busy: false, now: 0) == .request("pause."))  // the music, perhaps
+        gate.sleep()
+        #expect(gate.hear("Wait.", busy: true, now: 1) == .pause)
+        #expect(gate.hear("Freefall, hold on", busy: true, now: 1) == .pause)
+        #expect(gate.hear("Resume.", busy: false, paused: true, now: 90) == .resume)
+        #expect(gate.hear("Freefall, keep going", busy: false, paused: true, now: 90) == .resume)
+        #expect(gate.hear("Stop.", busy: false, paused: true, now: 90) == .stop)
+        #expect(gate.hear("continue", busy: false, now: 90) == .ignore)
+    }
+
+    @Test func yesAnswersAQuestion() {
+        var gate = WakeGate()
+        #expect(gate.hear("Freefall, reply to Sam", busy: false, now: 0) == .request("reply to Sam"))
+        gate.taskEnded(now: 2)
+        #expect(gate.hear("Yes.", busy: false, now: 3) == .ignore)  // nothing was asked
+        gate.freefallSaid("Should I send it?")
+        #expect(gate.hear("Yes.", busy: false, now: 4) == .request("Yes."))
+        #expect(gate.hear("Yes.", busy: false, now: 5) == .ignore)  // answered
+        gate.freefallSaid("Should I send it?")
+        #expect(gate.hear("um", busy: false, now: 6) == .ignore)
+        #expect(gate.hear("Yes.", busy: false, now: 60) == .ignore)  // too late: not talking to it any more
+    }
+
     @Test func stopNeedsNoNameWhileATaskRuns() {
         for said in ["Stop.", "stop!", "Cancel", "never mind", "Stop it.", "free force stop", "fall stop"] {
             #expect(hear(said, busy: true) == .stop, "\(said)")

@@ -18,7 +18,7 @@ public final class EventLog: @unchecked Sendable {
 
     /// Fields whose values are the app's own words ("hands-free", "not addressed").
     static let codes: Set<String> = ["via", "what", "state", "action", "why", "task", "run", "model", "mode", "error",
-                                     "version", "macos", "capture"]
+                                     "version", "macos", "capture", "speech_model"]
 
     static func isCode(_ s: String) -> Bool {
         s.range(of: "^[A-Za-z0-9][A-Za-z0-9_.:/+ -]{0,79}$", options: .regularExpression) != nil

@@ -72,7 +72,7 @@
       "properties": {
         "type": {"enum": [
           "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
-          "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
+          "task.activate", "task.dismiss", "task.finish", "task.pause", "confirm.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
@@ -90,6 +90,7 @@
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
         {"if": {"properties": {"type": {"enum": ["task.activate", "task.dismiss", "task.finish"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskAction"}}}},
+        {"if": {"properties": {"type": {"const": "task.pause"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskPause"}}}},
         {"if": {"properties": {"type": {"const": "confirm.reply"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/ConfirmReply"}}}},
         {"if": {"properties": {"type": {"const": "client.state"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/ClientState"}}}},
         {"if": {"properties": {"type": {"const": "media.frame.meta"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/FrameMeta"}}}},
@@ -175,9 +176,10 @@
         "text": {"type": "string"},
         "routine_only": {"type": "boolean", "description": "Explicit Run button. Reject if the named routine is absent. Never treat the name as a new planner prompt."},
         "replay": {"type": "boolean", "description": "true: a History replay. The title may be model text, so the task starts with origin model and is never remembered. Absent or false: typed by the user."},
-        "spoken": {"type": "boolean", "description": "true: the app transcribed a push to talk on device after the brain answered error speech_fallback. Handled like the brain's own transcript: noise tags dropped, a stop word stops, the pointer from input.audio.end is kept. Never with replay or routine_only."}
+        "spoken": {"type": "boolean", "description": "true: the app transcribed a push to talk on device after the brain answered error speech_fallback. Handled like the brain's own transcript: noise tags dropped, a stop word stops, the pointer from input.audio.end is kept. Never with replay or routine_only."},
+        "follow_up": {"type": "boolean", "description": "true: said or typed while a task may be running. A running task takes it into its next turn instead of being replaced; with none running it starts a task. While a confirmation is open it never approves: \"no\" declines, anything else declines and goes to the task. Never with replay."}
       },
-      "examples": [{"text": "show me a dry run"}, {"text": "show me a dry run", "replay": true}, {"text": "run weekly report", "routine_only": true}, {"text": "open safari", "spoken": true}]
+      "examples": [{"text": "show me a dry run"}, {"text": "show me a dry run", "replay": true}, {"text": "run weekly report", "routine_only": true}, {"text": "open safari", "spoken": true}, {"text": "no, the other window", "follow_up": true}]
     },
     "RoutineStep": {
       "description": "Resolve a role and label in the live table. A type step uses a one-based word in the original request, never an arbitrary command or a field value. A plan step hands off to the normal planner.",
@@ -272,6 +274,13 @@
       "type": "object", "required": ["task_id"], "additionalProperties": false,
       "properties": {"task_id": {"type": ["integer", "string"]}},
       "examples": [{"task_id": 1}]
+    },
+    "TaskPause": {
+      "x-events": ["task.pause"], "x-direction": "client-to-brain",
+      "description": "true holds the running task before its next step, with computer.label.updated Paused (resumable: true); false goes on with it from a fresh look at the screen. Ignored with no task running or while a confirmation is open. Stop still ends a held task.",
+      "type": "object", "required": ["paused"], "additionalProperties": false,
+      "properties": {"paused": {"type": "boolean"}},
+      "examples": [{"paused": true}]
     },
     "ConfirmReply": {
       "x-events": ["confirm.reply"], "x-direction": "client-to-brain", "x-swift": "ConfirmReply",
@@ -391,9 +400,10 @@
       "type": "object", "required": ["label"], "additionalProperties": false,
       "properties": {
         "label": {"type": "string", "description": "\"Listening\" is the resting label: the brain sends it between tasks whether or not the client's microphone is open, and a client drops its pending commands and releases held input on it (as on \"Paused\"). A client shows it as listening only while its microphone is capturing, and as idle otherwise.", "examples": ["Listening", "Thinking", "Working", "Paused", "Waiting for you", "Idle"]},
-        "detail": {"type": "string"}
+        "detail": {"type": "string"},
+        "resumable": {"type": "boolean", "description": "true with \"Paused\": the user paused the task and task.pause can resume it. Absent: the task was stopped."}
       },
-      "examples": [{"label": "Listening"}]
+      "examples": [{"label": "Listening"}, {"label": "Paused", "resumable": true}]
     },
     "Commands": {
       "x-events": ["computer.commands"], "x-direction": "brain-to-client", "x-swift": "CommandsEvent",

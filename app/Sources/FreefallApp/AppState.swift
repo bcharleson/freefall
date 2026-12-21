@@ -389,6 +389,9 @@ final class AppState: ObservableObject {
 
     @Published var status: ConnectionStatus = .off
     @Published var label: BuddyState = .idle
+    /// The last Paused kept its task (the user paused it), rather than ending it.
+    @Published var resumable = false
+    var taskPaused: Bool { resumable && label == .paused }
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
     @Published var listening = false
@@ -1146,6 +1149,7 @@ final class AppState: ObservableObject {
         }
         s.events.label = { [weak self] l in
             self?.label = BuddyState(label: l.label)
+            self?.resumable = l.resumable == true
             if self?.label == .thinking { self?.logMark("thinking") }
         }
         // The companion shows the brain's resting Listening only while the
@@ -1321,7 +1325,10 @@ final class AppState: ObservableObject {
         connect()
     }
 
+    func pauseTask(_ on: Bool) { session?.pauseTask(on) }
+
     func stop() {
+        resumable = false
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")

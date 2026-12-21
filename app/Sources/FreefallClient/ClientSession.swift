@@ -512,7 +512,13 @@ public final class ClientSession {
     public func sendText(_ text: String, replay: Bool = false) {
         resumeInput()
         capturer?.lookWhereTheUserIs()
-        send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
+        send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil, followUp: replay ? nil : true))
+    }
+
+    /// Hold the running task after the step in hand, or go on with it.
+    public func pauseTask(_ on: Bool) {
+        if !on { resumeInput() }
+        send(EventType.taskPause, ["paused": on])
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {

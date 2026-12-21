@@ -288,7 +288,9 @@ class Config:
     # OpenAI-compatible servers (openai-compatible, lmstudio, vllm, and
     # ollama with thinking kept on): sent as `reasoning_effort` when set, e.g.
     # "none" to turn thinking off on a server that thinks by default. "" =
-    # not sent. OpenRouter, DeepSeek and Vercel never send it.
+    # not sent. Claude models take it as their effort; "" or "none" is thinking
+    # off, or low effort where it cannot be off (providers/anthropic.py).
+    # OpenRouter, DeepSeek and Vercel never send it.
     reasoning_effort: str = ""
     # The format of `custom:<model>`; its address is base_urls.custom.
     endpoint_format: str = "openai-chat"

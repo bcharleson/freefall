@@ -9,8 +9,41 @@ from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 API_VERSION = "2023-06-01"
 
+# Thinking delays the first command and counts against max_tokens, so it is off
+# where the model allows that and at low effort where it does not (the same as
+# the other providers). Sent only to models known to take it.
+THINKING_HEADROOM = 2048
+_OFF = {"thinking": {"type": "disabled"}}
+_LOW = {"output_config": {"effort": "low"}}
+THINKING = {
+    "claude-haiku-5-5": _OFF,
+    "claude-sonnet-5-5": {"thinking": {"type": "between_tools"}},  # its "off"
+    "claude-sonnet-5": _OFF,
+    "claude-opus-5-5": _LOW,
+    "claude-opus-5": _LOW,  # takes "disabled", but then writes stray tags into the reply
+    "claude-fable-5-2": _LOW,
+    "claude-fable-5-1": _LOW,
+    "claude-fable-5": _LOW,
+}
 
-def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
+
+def thinking_settings(model: str, effort: str = "") -> dict:
+    """The request fields for thinking; `effort` is the user's reasoning_effort."""
+    if model not in THINKING:
+        return {}
+    if effort and effort != "none":
+        return {"output_config": {"effort": effort}}
+    return dict(THINKING[model])
+
+
+def _thinking_refused(exc: ProviderError) -> bool:
+    text = str(exc).lower()
+    return text.startswith("http 400 from ") and ("thinking" in text or "effort" in text)
+
+
+def build_payload(
+    model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int, thinking: dict | None = None
+) -> dict:
     system = "\n\n".join(m.content for m in messages if m.role == "system")
     convo: list[dict] = []
     for m in messages:
@@ -25,7 +58,10 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         ]
         # Images before the text of the last user turn, as Anthropic recommends.
         convo[-1]["content"] = blocks + convo[-1]["content"]
-    payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True}
+    thinking = thinking or {}
+    if "output_config" in thinking:  # the model may think: room for it on top of the reply
+        max_tokens += THINKING_HEADROOM
+    payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True, **thinking}
     if system:
         payload["system"] = system
     return payload
@@ -35,8 +71,9 @@ class AnthropicProvider:
     supports_images = True
     supports_audio_in = False
 
-    def __init__(self, model: str, api_key: str | None, base_url: str):
+    def __init__(self, model: str, api_key: str | None, base_url: str, effort: str = ""):
         self.model = model
+        self.thinking = thinking_settings(model, effort.strip().lower())
         self.name = f"anthropic:{model}"
         self._key = api_key
         self.base_url = base_url
@@ -54,7 +91,20 @@ class AnthropicProvider:
             raise ProviderError("no Anthropic API key (set ANTHROPIC_API_KEY)")
         self.timing = StreamTiming()
         headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}
-        payload = build_payload(self.model, messages, images, max_tokens)
+        payload = build_payload(self.model, messages, images, max_tokens, self.thinking)
+        try:
+            async for text in self._events(headers, payload):
+                yield text
+            return
+        except ProviderError as exc:
+            # An HTTP 400 comes before any text, so nothing was yielded yet.
+            if not self.thinking or not _thinking_refused(exc):
+                raise
+        self.thinking = {}
+        async for text in self._events(headers, build_payload(self.model, messages, images, max_tokens + THINKING_HEADROOM)):
+            yield text
+
+    async def _events(self, headers: dict, payload: dict) -> AsyncIterator[str]:
         async for ev in sse_json(
             f"{self.base_url}/messages",
             headers=headers,
@@ -92,4 +142,4 @@ class AnthropicProvider:
 
 
 def create(model: str, config) -> AnthropicProvider:
-    return AnthropicProvider(model, config.api_key("anthropic"), config.base_url("anthropic"))
+    return AnthropicProvider(model, config.api_key("anthropic"), config.base_url("anthropic"), config.reasoning_effort)

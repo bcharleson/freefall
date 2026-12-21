@@ -69,6 +69,52 @@ def test_anthropic_stream(mock, monkeypatch):
     assert p.timing.input_tokens == 12 and p.timing.first_token_at is not None
 
 
+DONE = [
+    {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "done\n"}},
+    {"type": "message_stop"},
+]
+
+
+@pytest.mark.parametrize(
+    "model,effort,sent,room",
+    [
+        ("claude-haiku-5-5", "", {"thinking": {"type": "disabled"}}, 50),
+        ("claude-haiku-5-5", "none", {"thinking": {"type": "disabled"}}, 50),
+        ("claude-haiku-5-5", "medium", {"output_config": {"effort": "medium"}}, 50 + 2048),
+        ("claude-sonnet-5-5", "", {"thinking": {"type": "between_tools"}}, 50),
+        ("claude-opus-5-5", "", {"output_config": {"effort": "low"}}, 50 + 2048),
+        ("claude-haiku-4-5", "low", {}, 50),  # takes neither field
+    ],
+)
+def test_claude_does_not_think_before_the_first_command(mock, monkeypatch, model, effort, sent, room):
+    seen = mock(lambda r: sse(DONE))
+    cfg = cfg_with(monkeypatch, ANTHROPIC_API_KEY="k")
+    cfg.reasoning_effort = effort
+    assert collect(get_provider(f"anthropic:{model}", cfg)) == ["done\n"]
+    body = json.loads(seen[0].content)
+    assert {k: body[k] for k in ("thinking", "output_config") if k in body} == sent
+    assert body["max_tokens"] == room
+
+
+def test_claude_is_asked_again_without_a_refused_thinking_setting(mock, monkeypatch):
+    def answer(request):
+        if "thinking" in json.loads(request.content):
+            return httpx.Response(400, json={"error": {"message": "thinking: type disabled is not supported"}})
+        return sse(DONE)
+
+    seen = mock(answer)
+    p = get_provider("anthropic:claude-haiku-5-5", cfg_with(monkeypatch, ANTHROPIC_API_KEY="k"))
+    assert collect(p) == ["done\n"] and len(seen) == 2
+    assert collect(p) == ["done\n"] and len(seen) == 3  # remembered
+
+
+def test_another_claude_error_is_not_retried(mock, monkeypatch):
+    seen = mock(lambda r: httpx.Response(400, json={"error": {"message": "credit balance is too low"}}))
+    with pytest.raises(ProviderError):
+        collect(get_provider("anthropic:claude-haiku-5-5", cfg_with(monkeypatch, ANTHROPIC_API_KEY="k")))
+    assert len(seen) == 1
+
+
 def test_gemini_stream(mock, monkeypatch):
     seen = mock(
         lambda r: sse(

@@ -11,6 +11,8 @@ public enum EventType {
     public static let taskActivate = "task.activate"
     public static let taskDismiss = "task.dismiss"
     public static let taskFinish = "task.finish"
+    /// Hold the running task after the step in hand, or go on: `{paused}`.
+    public static let taskPause = "task.pause"
     public static let confirmReply = "confirm.reply"
     public static let clientState = "client.state"
     public static let mediaFrameMeta = "media.frame.meta"
@@ -378,10 +380,13 @@ public struct InputTextAppend: Codable, Equatable, Sendable {
     /// The app's on-device transcript of a push to talk the brain could not
     /// transcribe: handled as speech (docs/PROTOCOL.md).
     public var spoken: Bool? = nil
-    public init(text: String, replay: Bool? = nil, spoken: Bool? = nil) {
+    /// While a task runs this is for that task, not refused as a second one.
+    public var follow_up: Bool? = nil
+    public init(text: String, replay: Bool? = nil, spoken: Bool? = nil, followUp: Bool? = nil) {
         self.text = text
         self.replay = replay
         self.spoken = spoken
+        self.follow_up = followUp
     }
 }
 
@@ -504,9 +509,12 @@ public enum AgentLabel: String, Codable, CaseIterable, Sendable {
 public struct LabelUpdated: Codable, Equatable, Sendable {
     public var label: String
     public var detail: String?
-    public init(label: String, detail: String? = nil) {
+    /// Paused, and the task is still there to go on with.
+    public var resumable: Bool?
+    public init(label: String, detail: String? = nil, resumable: Bool? = nil) {
         self.label = label
         self.detail = detail
+        self.resumable = resumable
     }
     public var known: AgentLabel { AgentLabel(rawValue: label) ?? .working }
 }

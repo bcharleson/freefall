@@ -485,6 +485,10 @@ class Brain:
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
+        # What the user said to the running task (steer), not planned for yet,
+        # and whether they paused it. Both wait for the next turn's start.
+        self.steers: list[str] = []
+        self.paused = False
         # A terminal confirmation is open, and when the last one opened and
         # closed (time.monotonic): see ANSWER_KEY and _answers_prompt.
         self._answering = False
@@ -582,6 +586,40 @@ class Brain:
                 self._log("refocus", line="", result="pending_cleared", reason=reason)
         self.interrupted.set()
         self._log("interrupt", reason=reason)
+
+    def steer(self, text: str) -> None:
+        """The user said more while the task runs: the lines not sent yet are
+        dropped, and the next turn plans with it. Goes on if paused."""
+        self.steers.append(text)
+        self.paused = False
+        self.interrupted.set()
+        self._log("steer", words=len(text.split()))
+
+    def pause(self, on: bool) -> None:
+        """Pause after the step in hand, with nothing held down; go on from a
+        new look at the screen, which the user may have changed."""
+        if on == self.paused:
+            return
+        self.paused = on
+        if on:
+            self.interrupted.set()
+        self._log("pause", on=on)
+
+    async def _while_paused(self) -> None:
+        while self.paused and not self.killswitch.stopped:
+            await asyncio.sleep(0.05)
+
+    def _take_steers(self) -> None:
+        """Put what the user said into the task, for this turn and later ones."""
+        said, self.steers = self.steers, []
+        for text in said:
+            self.transcript.append(text)
+            self.task = f"{self.task}\nThe user then said: {text}"
+        quoted = " ".join(repr(t) for t in said)
+        self.feedback.append(
+            f"The user just said {quoted}. It corrects or adds to the task: follow it now, and do not repeat "
+            "what is already done."
+        )
 
     def add_utterance(self, text: str) -> None:
         """Final transcript. If the task started from a partial, upgrade it."""
@@ -2014,7 +2052,7 @@ class Brain:
                 f"The {len(skipped)} line(s) after the rejected line did not run: {shown}. "
                 "Look at the new screenshot and plan from there."
             )
-        if n_cmds == 0 and not cut and not skipped:
+        if n_cmds == 0 and not cut and not skipped and not self.interrupted.is_set():
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
@@ -2410,11 +2448,20 @@ class Brain:
                 released = self.executor.release_all()
                 if released:
                     self.print(f"released held input: {' '.join(e.describe() for e in released)}")
+                if self.paused:
+                    paused_at = self.clock.now()
+                    await self._while_paused()
+                    start += self.clock.now() - paused_at  # the user's time, not the task's
+                    if self.killswitch.stopped:
+                        continue
                 self.print("interrupted: waiting for the user to be idle for 1.5 s")
                 while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
                     await asyncio.sleep(0.1)
                 self.interrupted.clear()
-                self.feedback.append("The user interrupted; re-check the screen before acting.")
+                if self.steers:
+                    self._take_steers()
+                else:
+                    self.feedback.append("The user interrupted; re-check the screen before acting.")
             if (why := await self._wait_frames()) is not None:
                 result.status, result.error = "error", f"the app stopped sending the screen: {why}"
                 self.print(f"stopped: {result.error}")
@@ -2528,7 +2575,7 @@ class Brain:
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
                 break
-            if self._done_summary is None and self._asked():
+            if self._done_summary is None and self._asked() and not self.interrupted.is_set():
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user
                 # answers with a new request.

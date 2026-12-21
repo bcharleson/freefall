@@ -169,6 +169,7 @@ fn client_payloads_round_trip_with_every_field() {
     check::<CommandResult>(&s, "CommandResult");
     check::<InputNack>(&s, "InputNack");
     check::<TaskAction>(&s, "TaskAction");
+    check::<TaskPause>(&s, "TaskPause");
     check::<ConfirmReply>(&s, "ConfirmReply");
     check::<ClientState>(&s, "ClientState");
     check::<FrameMeta>(&s, "FrameMeta");

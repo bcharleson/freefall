@@ -52,6 +52,9 @@ GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
 # app-server). HTTP providers already reuse one pooled connection.
 WARM_VENDORS = {"chatgpt", "codex"}
+# Spoken answers to an open confirmation (Session.follow_up).
+YES = {"yes", "yeah", "yep", "ok", "okay", "sure", "allow", "allow it", "approve", "do it", "go ahead"}
+NO = {"no", "nope", "don't", "no don't", "deny", "don't allow", "cancel"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
@@ -257,6 +260,12 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 MAX_TALK_S = 120
 
 
+def _plain(text: str) -> str:
+    """Words only: "No, don't." is "no don't"."""
+    kept = "".join(c if c.isalnum() or c == "'" else " " for c in text.lower().replace("\u2019", "'"))
+    return " ".join(kept.split())
+
+
 class Session:
     def __init__(self, cfg, ws=None, task_ids=None):
         self.ws = ws
@@ -372,6 +381,9 @@ class Session:
         # HISTORY_TTL_S. In this session only; never in run logs.
         self._history = []  # (brain clock, mode, request, result, from_user)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
+        self.confirming = None  # the key of the confirmation the user has open
+        self.time_limit = None  # the running task's asyncio.timeout
+        self.after = None  # starts what the user said once the task in hand has ended
         self.planning = None  # the Brain of the running task, for draw.event feedback
         self.draw_notes = []  # draw.event feedback that arrived between tasks (next task's hints)
         self.guard_refresh = None
@@ -421,12 +433,13 @@ class Session:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
 
-    async def label(self, value):
+    async def label(self, value, resumable=False):
+        """resumable: Paused by the user with the task still there, not stopped."""
         if value in ("Paused", "Listening"):
             self.held.clear()
         if value != self.status:
             self.status = value
-            await self.emit("computer.label.updated", label=value)
+            await self.emit("computer.label.updated", label=value, **({"resumable": True} if resumable else {}))
 
     async def request(self, key, kind, timeout, **data):
         future = self.pending[key] = asyncio.get_running_loop().create_future()
@@ -811,7 +824,12 @@ class Session:
                     required and (replay or spoken or not routines.match(self.routines, d["text"], exact=True))
                 ):
                     raise ValueError("unknown routine")
-                if spoken:
+                follow_up = d.get("follow_up", False)
+                if not isinstance(follow_up, bool) or (follow_up and replay):
+                    raise ValueError("invalid follow_up flag")
+                if follow_up and d["text"].strip() and self.job is not None and not self.job.done():
+                    await self.follow_up(d["text"].strip())
+                elif spoken:
                     # The app's on-device transcript of the push to talk this
                     # brain could not transcribe (`speech_fallback`): handled
                     # as speech, with the pointer from its input.audio.end.
@@ -821,6 +839,11 @@ class Session:
                     # Typed by the user, unless it is a History replay: a replayed
                     # title may be model text, so it never becomes a user task.
                     await self.start(d["text"], user=not replay)
+            case "task.pause":
+                if not isinstance(d.get("paused"), bool):
+                    raise ValueError("invalid pause")
+                if self.planning is not None and self.confirming is None:
+                    self.planning.pause(d["paused"])
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -1102,7 +1125,40 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+    async def follow_up(self, text):
+        """The user said or typed more while a task runs. It goes to the task's
+        next turn; what comes too late for that is a task of its own."""
+        if self.confirming is not None:
+            # A confirmation is open. Anyone in the room can say "yes": approving
+            # takes the button. "No" is the button's other half.
+            if _plain(text) in YES:
+                await self.emit("error", code="confirm", message="Press Allow to approve it.")
+                return
+            if _plain(text) not in NO and self.planning is not None:
+                self.planning.steer(text)
+            self.resolve(self.confirming, False)
+        elif self.planning is not None:
+            self.planning.steer(text)
+        else:  # an instant command, over in a moment
+            self.start_after(text)
+
+    def start_after(self, text, hint=None):
+        """Start `text` when the running job has ended. Stop drops it."""
+        job, earlier = self.job, self.after
+
+        async def go():
+            if earlier is not None and not earlier.done():
+                await asyncio.wait({earlier})
+            if job is not None:
+                await asyncio.wait({job})
+            try:
+                await self.start(text, user=True, hint=hint)
+            except Exception as exc:
+                await self.emit("error", code="task", message=error_text(exc)[:300])
+
+        self.after = asyncio.create_task(go())
+
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, hint=None):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
@@ -1142,6 +1198,9 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        if hint:
+            b.hints.append(hint)
+            b.private_hints.append(hint)
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event(
@@ -1244,10 +1303,10 @@ class Session:
         try:
             await self.publish_tasks()
             await self.label("Thinking")
-            async with asyncio.timeout(self.cfg.max_seconds):
-                await self.fresh(allow_held=True)
+            async with asyncio.timeout(self.cfg.max_seconds) as self.time_limit:
                 self.planning = b
                 try:
+                    await self.fresh(allow_held=True)
                     if routine is None:
                         result = await b.run(t.title)
                     else:
@@ -1317,6 +1376,13 @@ class Session:
         self.current = None
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
+        if steers := getattr(b, "steers", None):  # said as the task was ending
+            done = "; ".join(b.confirmed[-8:]) or "nothing yet"
+            self.start_after(
+                " ".join(steers),
+                hint=f"The user said this during the task {t.title[:300]!r}. Steps of it so far: {done[:800]}. "
+                "Do not repeat the ones that ran.",
+            )
 
     def _log_cut_short(self, status, error=None):
         """The planner logs its own run_done; a run that never got there ends here."""
@@ -1698,7 +1764,7 @@ class Session:
                 # Live `task stop` tool runs this and must finish it).
                 tools = self.live.cancel_tools()
             self.fresh_after = self.clock.now()
-            for job in (self.transcription, self.job):
+            for job in (self.transcription, self.after, self.job):
                 if job and not job.done() and job != asyncio.current_task():
                     job.cancel()
                     cancelled.append(job)

@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import math
 import os
@@ -179,15 +180,19 @@ class WireGate(SafetyGate):
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
         asked = time.monotonic()
-        approved = await s.request(
-            key,
-            "confirm.request",
-            60,
-            confirm_id=key,
-            cmd_id=s.cmd_id,
-            summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
-        )
+        s.confirming = key
+        try:
+            approved = await s.request(
+                key,
+                "confirm.request",
+                60,
+                confirm_id=key,
+                cmd_id=s.cmd_id,
+                summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+                countdown_s=60,
+            )
+        finally:  # Stop cancels the wait: the next task must not find it open
+            s.confirming = None
         if s.telemetry:  # the user's time, not Freefall's: the dispatch clock holds both
             s.telemetry.event("confirm", ms=round((time.monotonic() - asked) * 1000), approved=approved is True)
         await s.label("Working")
@@ -425,6 +430,17 @@ class SessionBrain(Brain):
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
+
+    async def _while_paused(self):
+        s, loop = self.executor.s, asyncio.get_running_loop()
+        left = s.time_limit.when() - loop.time() if s.time_limit and s.time_limit.when() else None
+        if left is not None:
+            s.time_limit.reschedule(None)  # the time limit is for the task, not the pause
+        await s.label("Paused", resumable=True)
+        await super()._while_paused()
+        if left is not None:
+            s.time_limit.reschedule(loop.time() + left)
+        await s.label("Thinking")
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when

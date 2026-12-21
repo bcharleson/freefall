@@ -310,6 +310,20 @@ struct PopoverView: View {
                         Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(1)
                         Spacer()
                         Text(elapsed(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
+                        if state.taskPaused || state.label == .thinking || state.label == .working {
+                            Button { state.pauseTask(!state.taskPaused) } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: state.taskPaused ? "play.fill" : "pause.fill")
+                                        .font(.system(size: 7, weight: .bold)).foregroundStyle(P.ink2)
+                                    Text(state.taskPaused ? "Resume" : "Pause").font(T.label).foregroundStyle(P.ink)
+                                }
+                                .padding(.horizontal, 7).frame(height: 22)
+                                .background(Capsule().fill(P.surface))
+                                .overlay(Capsule().stroke(P.hairlineStrong, lineWidth: 0.5))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(state.taskPaused ? "Resume task" : "Pause task")
+                        }
                         Button { state.stop() } label: {
                             HStack(spacing: 4) {
                                 RoundedRectangle(cornerRadius: 1.5).fill(P.cutaway).frame(width: 7, height: 7)

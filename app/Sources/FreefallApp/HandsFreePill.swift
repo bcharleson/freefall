@@ -9,7 +9,7 @@ import SwiftUI
 /// Hands-free voice: always listening while on, on this Mac. A sentence that
 /// starts with "Freefall" (WakeGate) is sent like typed text (`AppState.ask`),
 /// "stop" stops. The words
-/// are heard by FluidVoice's streaming Parakeet model (FreefallVoice); no audio
+/// are heard by FluidVoice's Parakeet models (FreefallVoice); no audio
 /// leaves the computer, and no Live key (Gemini, OpenAI) is needed.
 final class HandsFreeController: ObservableObject {
     enum Phase: Equatable {
@@ -189,6 +189,7 @@ final class HandsFreeController: ObservableObject {
     /// A `say` line: the bar shows it, and when spoken it comes back through the microphone.
     func freefallSaid(_ text: String) {
         show(text)
+        gate.freefallSaid(text)
         guard state.voiceOn else { return }
         gate.echo.said(text, now: CACurrentMediaTime())
     }
@@ -200,19 +201,26 @@ final class HandsFreeController: ObservableObject {
         replyTimer = Timer.scheduledTimer(withTimeInterval: Self.replyTime(reply), repeats: false) { [weak self] _ in self?.reply = "" }
     }
 
-    private func finished(_ text: String) {
+    private func finished(_ heardSentence: HeardSentence) {
+        let text = heardSentence.text
         heard = ""
         let now = CACurrentMediaTime()
+        // The voice detector knows when the talking stopped; the last new word is a guess at it.
+        if let wait = heardSentence.waitMs { sentence?.last = now - Double(wait) / 1000 }
         let said = sentence
         sentence = nil
         guard phase == .listening, !state.listening else { return }
-        let action = gate.hear(text, busy: busy, now: now)
-        log(action, said: said, now: now)
+        let action = gate.hear(text, busy: busy, paused: state.taskPaused, now: now)
+        log(action, heardSentence, said: said, now: now)
         switch action {
         case .ignore, .awake:
             break
         case .stop:
             state.stop()
+        case .pause:
+            state.pauseTask(true)
+        case .resume:
+            state.pauseTask(false)
         case .request(let request):
             lastSent = request
             reply = ""
@@ -224,17 +232,20 @@ final class HandsFreeController: ObservableObject {
     /// What was decided and how long the pause before it was. The words are
     /// logged with the request itself (AppState.ask); what was not for
     /// Freefall leaves only the decision, never the words.
-    private func log(_ action: HandsFree.Action, said: (began: Double, last: Double)?, now: Double) {
+    private func log(_ action: HandsFree.Action, _ heard: HeardSentence, said: (began: Double, last: Double)?, now: Double) {
         let name = switch action {
         case .ignore: "ignore"
         case .awake: "awake"
         case .stop: "stop"
+        case .pause: "pause"
+        case .resume: "resume"
         case .request: "request"
         }
-        var fields: [String: Any] = ["action": name, "why": gate.why]
+        var fields: [String: Any] = ["action": name, "why": gate.why, "speech_model": heard.model]
+        fields["read_ms"] = heard.readMs
         if let said {
             fields["wait_ms"] = Int((now - said.last) * 1000)
-            fields["speech_ms"] = Int((said.last - said.began) * 1000)
+            fields["speech_ms"] = Int(max(0, said.last - said.began) * 1000)
         }
         state.log("heard", fields)
     }
@@ -381,7 +392,7 @@ struct HandsFreePill: View {
     var line: String {
         switch controller.phase {
         case .off:
-            return busy ? working : ""
+            return busy ? working : state.taskPaused ? "Paused" : ""
         case .starting:
             return "Starting…"
         case .failed(let why):
@@ -389,6 +400,7 @@ struct HandsFreePill: View {
         case .listening:
             if !controller.heard.isEmpty { return controller.heard }
             if busy { return working }
+            if state.taskPaused { return "Paused. Say \u{201C}resume\u{201D}" }
             if state.status != .connected { return "Connecting…" }
             return controller.awake ? "Listening" : "Say \u{201C}Freefall\u{201D}"
         }
@@ -433,16 +445,13 @@ struct HandsFreePill: View {
                     .foregroundStyle(failed ? P.cutaway : (controller.heard.isEmpty ? P.ink2 : P.ink))
                     .animation(nil, value: line)
             }
-            if busy {
-                Button { state.stop() } label: {
-                    Image(systemName: "stop.fill").font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(P.ink)
-                        .frame(width: 22, height: 22)
-                        .background(Circle().fill(P.surfaceSunken))
-                        .overlay(Circle().stroke(P.hairlineStrong, lineWidth: 0.5))
-                }
-                .buttonStyle(.plain).help("Stop (or say \"stop\")")
-                .accessibilityLabel("Stop")
+            if state.taskPaused {
+                control("play.fill", "Resume") { state.pauseTask(false) }
+            } else if busy, state.label != .waiting {
+                control("pause.fill", "Pause") { state.pauseTask(true) }
+            }
+            if busy || state.taskPaused {
+                control("stop.fill", "Stop") { state.stop() }
             }
             micSwitch
         }
@@ -465,6 +474,18 @@ struct HandsFreePill: View {
             Button("Settings…") { controller.openSettings() }
             Button("Hide This Bar") { controller.showPill = false }
         }
+    }
+
+    func control(_ symbol: String, _ name: String, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            Image(systemName: symbol).font(.system(size: 8, weight: .bold))
+                .foregroundStyle(P.ink)
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(P.surfaceSunken))
+                .overlay(Circle().stroke(P.hairlineStrong, lineWidth: 0.5))
+        }
+        .buttonStyle(.plain).help("\(name) (or say \"\(name.lowercased())\")")
+        .accessibilityLabel(name)
     }
 
     /// A capsule at rest; the same corners when a reply makes it taller.
@@ -525,7 +546,7 @@ struct HandsFreeRow: View {
 
     var note: String {
         switch controller.phase {
-        case .off: return controller.modelInstalled ? (controller.needsWakeWord ? "Say \"Freefall, …\" any time" : "Talk any time; it acts when you finish") : "Needs FluidVoice's streaming model"
+        case .off: return controller.modelInstalled ? (controller.needsWakeWord ? "Say \"Freefall, …\" any time" : "Talk any time; it acts when you finish") : "Needs a speech model from FluidVoice"
         case .starting: return "Starting on this Mac…"
         case .listening:
             if !controller.heard.isEmpty { return controller.heard }
