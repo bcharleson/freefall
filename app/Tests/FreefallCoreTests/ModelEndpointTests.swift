@@ -16,7 +16,11 @@ import Testing
             #expect(endpoint(bad).problem != nil, "\(bad)")
         }
         #expect(endpoint("http://127.0.0.1:1/v1", model: " ").problem != nil)
-        #expect(!ModelEndpoint.presets.contains { ($0.address != "https://") && !$0.onThisMac })
+        // A cloud preset is https, and a full one passes the same check.
+        for p in ModelEndpoint.presets where !p.onThisMac {
+            #expect(p.address.hasPrefix("https://"))
+            if p.address != "https://" { #expect(p.problem == nil, "\(p.name)") }
+        }
     }
 
     @Test func theBrainGetsTheAddressAndOptionsAndNeverAKey() {
@@ -25,6 +29,9 @@ import Testing
         e.maxTokens = 1000
         #expect(e.serveArguments == ["--endpoint-url", "https://models.example.test/v1", "--endpoint-format", "openai-chat",
                                      "--reasoning-effort", "low", "--max-tokens", "1000"])
+        e.maxImages = 3
+        #expect(Array(e.serveArguments.suffix(2)) == ["--max-images", "3"])
+        #expect(ModelEndpoint.presets.first { $0.id == "groq" }?.serveArguments.suffix(2) == ["--max-images", "3"])
         e.format = .anthropic  // has no such field
         #expect(!e.serveArguments.contains("--reasoning-effort"))
         #expect(ModelEndpoint.brainKeys([e.keyAccount: "synthetic", "OPENAI_API_KEY": "other"])
@@ -64,4 +71,12 @@ import Testing
         #expect(Disclosure.notesRecipient(provider: ModelEndpoint.providerName, model: "m", localBaseURL: "https://models.example.test/v1")
             == "the model server at models.example.test")
     }
+}
+
+@Test func geminiOffersItsFasterModels() {
+    let gemini = ModelChoice.suggestions(provider: "Gemini").map(\.model)
+    #expect(gemini.first == BrainLaunch.provider(named: "Gemini").defaultModel)
+    #expect(gemini.contains("gemini-3.8-flash") && gemini.contains("gemini-3.5-flash-lite") && gemini.contains("gemini-helium"))
+    #expect(ModelChoice.suggestions(provider: "OpenRouter").first?.model == BrainLaunch.provider(named: "OpenRouter").defaultModel)
+    #expect(ModelChoice.suggestions(provider: "Demo").isEmpty)
 }

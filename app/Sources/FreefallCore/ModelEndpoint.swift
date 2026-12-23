@@ -41,9 +41,11 @@ public struct ModelEndpoint: Codable, Equatable, Identifiable, Sendable {
     public var effort: String
     /// Longest reply in tokens; nil is the brain's default.
     public var maxTokens: Int?
+    /// Most images one request may carry (Groq's vision models take 3); nil is no limit.
+    public var maxImages: Int?
 
     public init(id: String = UUID().uuidString, name: String = "", format: Format = .chat, address: String = "",
-                model: String = "", effort: String = "", maxTokens: Int? = nil) {
+                model: String = "", effort: String = "", maxTokens: Int? = nil, maxImages: Int? = nil) {
         self.id = id
         self.name = name
         self.format = format
@@ -51,6 +53,7 @@ public struct ModelEndpoint: Codable, Equatable, Identifiable, Sendable {
         self.model = model
         self.effort = effort
         self.maxTokens = maxTokens
+        self.maxImages = maxImages
     }
 
     /// The provider in BrainLaunch.providers that runs the endpoint in use.
@@ -74,6 +77,9 @@ public struct ModelEndpoint: Codable, Equatable, Identifiable, Sendable {
         ModelEndpoint(id: "llamacpp", name: "llama.cpp", address: "http://127.0.0.1:8080/v1"),
         ModelEndpoint(id: "vllm", name: "vLLM", address: "http://127.0.0.1:8000/v1"),
         ModelEndpoint(id: "ollama", name: "Ollama", address: "http://127.0.0.1:11434/v1"),
+        // Groq: about 450 tokens a second. Its vision model is a preview and takes 3 images a request.
+        ModelEndpoint(id: "groq", name: "Groq", address: "https://api.groq.com/openai/v1",
+                      model: "qwen/qwen3.8-27b", maxImages: 3),
         ModelEndpoint(id: "cloud", name: "Cloud or company server", address: "https://"),
     ]
 
@@ -121,6 +127,7 @@ public struct ModelEndpoint: Codable, Equatable, Identifiable, Sendable {
         var out = ["--endpoint-url", cleanAddress, "--endpoint-format", format.rawValue]
         if format == .chat, !effort.isEmpty { out += ["--reasoning-effort", effort] }
         if let maxTokens { out += ["--max-tokens", String(maxTokens)] }
+        if let maxImages, maxImages > 0 { out += ["--max-images", String(maxImages)] }
         return out
     }
 

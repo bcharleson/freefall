@@ -17,7 +17,9 @@ final class HandsFreeController: ObservableObject {
         case failed(String)
     }
 
-    @Published var phase: Phase = .off  // set here, and by design shots
+    @Published var phase: Phase = .off {  // set here, and by design shots
+        didSet { if oldValue != phase { state.applyCountdown() } }
+    }
     /// What it is hearing right now (the model's partial transcript).
     @Published private(set) var heard = ""
     @Published private(set) var level: Double = 0
@@ -223,6 +225,11 @@ final class HandsFreeController: ObservableObject {
         let said = sentence
         sentence = nil
         guard phase == .listening, !state.listening else { return }
+        if state.overlay.model.confirm != nil, gate.approves(text, now: now) {
+            state.log("hands_free", ["action": "approve", "speech_model": heardSentence.model])
+            state.overlay.model.answerConfirm(true, source: .voice)
+            return
+        }
         let action = gate.hear(text, busy: busy, paused: state.taskPaused, now: now)
         log(action, heardSentence, said: said, now: now)
         switch action {
@@ -256,6 +263,8 @@ final class HandsFreeController: ObservableObject {
         }
         var fields: [String: Any] = ["action": name, "why": gate.why, "speech_model": heard.model]
         fields["read_ms"] = heard.readMs
+        fields["words"] = heard.text.split(whereSeparator: \.isWhitespace).count  // how many, never which
+        fields["task_running"] = busy
         if let said {
             fields["wait_ms"] = Int((now - said.last) * 1000)
             fields["speech_ms"] = Int(max(0, said.last - said.began) * 1000)

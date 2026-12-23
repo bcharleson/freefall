@@ -10,16 +10,25 @@ from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 
+# Named models whose lowest thinking level is `minimal`.
+MINIMAL_NAMED = {"gemini-helium"}
+
+
 def default_thinking(model: str) -> dict | None:
     """Lowest-latency thinking setting for a control loop.
 
     Gemini 2.x Flash takes `thinkingBudget: 0`; Gemini 3.x Flash (except 3.8)
     uses `thinkingLevel: minimal`; Gemini 4 models and `gemini-3.8-flash`
     reject `minimal` and support `low` as their lowest level. Gemini 2/3 Pro
-    models keep defaults.
+    models keep defaults. Models named, not numbered (`gemini-helium`) are
+    Gemini 4 or later; Helium thinks at `high` unless told, and takes
+    `minimal` ("near-off thinking, lowest latency", its model page, Dec 2026).
     """
+    if model.rsplit("/", 1)[-1] in MINIMAL_NAMED:
+        return {"thinkingLevel": "minimal"}
     m = re.search(r"gemini-(\d+)(?:\.(\d+))?", model)
-    major = int(m.group(1)) if m else 2
+    named = m is None and re.search(r"gemini-[a-z]+$", model) is not None
+    major = int(m.group(1)) if m else 4 if named else 2
     minor = int(m.group(2)) if m and m.group(2) is not None else 0
     if major >= 4:
         if any(tag in model for tag in ("live", "image", "tts", "embedding", "decision")):

@@ -129,6 +129,16 @@ import Testing
         #expect(gate.hear("continue", busy: false, now: 90) == .ignore)
     }
 
+    @Test func onlyANamedYesApprovesAConfirmation() {
+        var gate = WakeGate(needsWakeWord: false)
+        #expect(gate.approves("Freefall, yes.", now: 0))
+        #expect(gate.approves("Free fall, go ahead", now: 0))
+        #expect(!gate.approves("Yes.", now: 0))  // the room, or a video, even with no name needed
+        #expect(!gate.approves("Freefall, delete everything", now: 0))
+        gate.echo.said("Freefall, yes", now: 0)  // its own voice
+        #expect(!gate.approves("Freefall, yes", now: 1))
+    }
+
     @Test func yesAnswersAQuestion() {
         var gate = WakeGate()
         #expect(gate.hear("Freefall, reply to Sam", busy: false, now: 0) == .request("reply to Sam"))

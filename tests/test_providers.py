@@ -490,6 +490,10 @@ def test_gemini_thinking_defaults_and_400_retry(mock, monkeypatch):
     assert default_thinking("gemini-3.8-flash") == {"thinkingLevel": "low"}
     assert default_thinking("gemini-3-pro") is None
     assert default_thinking("gemini-4-hydrogen") == {"thinkingLevel": "low"}
+    # Named, not numbered: Helium would think at its default, high, if left alone.
+    assert default_thinking("gemini-helium") == {"thinkingLevel": "minimal"}
+    assert default_thinking("google/gemini-helium") == {"thinkingLevel": "minimal"}
+    assert default_thinking("gemini-neon") == {"thinkingLevel": "low"}
     assert default_thinking("gemini-4-neon") == {"thinkingLevel": "low"}
     assert default_thinking("gemini-4-live") is None
 

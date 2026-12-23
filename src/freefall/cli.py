@@ -100,6 +100,7 @@ def _config_from_args(args) -> Config:
         "endpoint_format": getattr(args, "endpoint_format", None),
         "reasoning_effort": getattr(args, "reasoning_effort", None),
         "max_tokens": getattr(args, "max_tokens", None),
+        "max_images": getattr(args, "max_images", None),
     }
     if getattr(args, "endpoint_url", None):
         overrides["base_urls"] = {"custom": args.endpoint_url}
@@ -1014,6 +1015,7 @@ async def _run_async(args, cfg: Config) -> int:
             max_seconds=cfg.max_seconds,
             max_tokens=cfg.max_tokens,
             frames_per_turn=cfg.frames_per_turn,
+            max_images=cfg.max_images,
             app_response_timeout_s=cfg.app_response_timeout_s,
             coordinate_space=cfg.coordinate_space,
             language=cfg.stt_language,
@@ -1583,6 +1585,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--endpoint-format", choices=ENDPOINT_FORMATS, help="what that endpoint speaks")
     serve.add_argument("--reasoning-effort", metavar="LEVEL", help="sent to OpenAI-compatible servers, e.g. none, low")
     serve.add_argument("--max-tokens", type=int, help="longest reply per turn")
+    serve.add_argument("--max-images", type=int, help="most images in one model request (0: no limit)")
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")

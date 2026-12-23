@@ -5,6 +5,22 @@ import Foundation
 /// never acts; a user who lands on it (or on a provider with no key) must be
 /// told so in plain words, with a one-click way to a model that works.
 public enum ModelChoice {
+    /// Quick picks beside the model field: the provider's default first, then
+    /// faster ones worth comparing in Telemetry (latency by model).
+    public static func suggestions(provider name: String) -> [(model: String, note: String)] {
+        switch BrainLaunch.provider(named: name).vendor {
+        case "gemini":
+            return [("gemini-3.1-flash-lite", "default"), ("gemini-helium", "newest, thinking near off"),
+                    ("gemini-3.8-flash", "smarter, thinks a little"), ("gemini-3.5-flash-lite", "fastest")]
+        case "openrouter":
+            return [("anthropic/claude-haiku-5.5", "default"), ("google/gemini-helium", "Gemini Helium"),
+                    ("google/gemini-3.8-flash", "Gemini 3.8 Flash"),
+                    ("google/gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite, fastest")]
+        default:
+            return []
+        }
+    }
+
     /// Shown wherever the Demo model is selected.
     public static let demoNotice =
         "This is the Demo model. It is a scripted demo: it shows a plan and where it would act, but it never clicks or types. Pick a real model to get work done."

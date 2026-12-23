@@ -110,3 +110,34 @@ def test_report_compares_models(tmp_path):
     assert (slow["model"], slow["tasks"], slow["finished"]) == ("ollama:slow", 1, 0)
     assert (fast["model"], fast["tasks"], fast["finished"], fast["first_token_ms"]["n"]) == ("anthropic:fast", 2, 2, 2)
     assert "ollama:slow" in report.text(d)
+
+
+def test_report_says_why_steps_asked_what_changed_nothing_and_which_errors(tmp_path):
+    write(
+        tmp_path / "s_2.jsonl",
+        {"type": "task_start", "t": 1.0, "task_id": 1, "wall": 100.0},
+        {"type": "confirm", "ms": 3020, "approved": False, "answered": True, "command": "press", "reason_code": "sends"},
+        {"type": "confirm", "ms": 900, "approved": True, "answered": True, "command": "click", "reason_code": "risky_target"},
+        {"type": "screen", "command": "click", "changed": False},
+        {"type": "screen", "command": "click", "changed": True},
+        {"type": "screen", "command": "scroll", "changed": False},
+        {"type": "provider_error", "error": "ConnectError"},
+        {"type": "run_done", "t": 4.0, "status": "error", "error": "ConnectError"},
+    )
+    write(
+        tmp_path / "app-2026-12-22.jsonl",
+        {"type": "confirm", "how": "timeout", "approved": False, "hands_free": True},
+        {"type": "confirm", "how": "voice", "approved": True, "hands_free": True},
+        {"type": "heard", "action": "request", "why": "named", "words": 6, "task_running": True, "speech_model": "parakeet-tdt-0.6b-v2"},
+        {"type": "speech_model_fallback", "error": "AsrModelsError 1"},
+    )
+    d = report.build(tmp_path, days=0)
+    c = d["confirmations"]
+    assert c["why"] == {"sends: declined": 1, "risky_target: approved": 1}
+    assert c["pill"] == {"timeout (hands-free)": 1, "voice (hands-free)": 1}
+    assert d["unchanged"] == {"click": [1, 2], "scroll": [1, 1]}
+    assert d["errors"] == {"ConnectError": 1, "provider ConnectError": 1}
+    h = d["hands_free"]
+    assert h["words"]["p50"] == 6 and h["during_a_task"] == 1 and h["model_fallbacks"] == ["AsrModelsError"]
+    out = report.text(d)
+    assert "sends: declined" in out and "Screen unchanged" in out and "fell back" in out

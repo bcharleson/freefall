@@ -181,12 +181,22 @@ def sends_keys(cmd: Command) -> bool:
     return cmd.verb == "hold" and cmd.args.get("key") != "mouse"
 
 
+def within_image_limit(frames, extra, limit):
+    """At most `limit` images (0: any number). The newest screenshot always
+    stays, then the zooms the model asked for, then older screenshots."""
+    if not limit or len(frames) + len(extra) <= limit:
+        return list(frames), list(extra)
+    zooms = list(extra)[: max(0, limit - 1)]
+    return list(frames)[-(limit - len(zooms)) :], zooms
+
+
 @dataclass
 class BrainConfig:
     max_turns: int = 6
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
+    max_images: int = 0  # Config.max_images
     app_response_timeout_s: float = 1.5
     dry_run: bool = True
     verify_done: bool = True
@@ -1776,6 +1786,7 @@ class Brain:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
+        frames, self.extra_images = within_image_limit(frames, self.extra_images, self.cfg.max_images)
         self.draw_budget.new_turn()
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
@@ -2231,6 +2242,8 @@ class Brain:
                 self._last_dispatch_t, self.cfg.app_response_timeout_s, client_t=self._last_dispatch_client_t
             )
             moved = self._moved_since_mutation(self._last_posted_client_t)
+            if self._last_mutating_cmd is not None:  # did the screen show it? (report: "changed nothing")
+                self._log("screen", command=self._last_mutating_cmd.as_written, changed=changed is not None or bool(moved))
             if changed is None and not moved and self._last_mutating_cmd is not None:
                 cmd = self._last_mutating_cmd
                 if cmd.verb == "press" and "return" in cmd.args.get("keys", []):

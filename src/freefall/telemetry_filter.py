@@ -21,7 +21,7 @@ from .commands import VERB_ALIASES, VERBS
 # Fields whose values are the code's own words (a mode, a model, a status).
 CODES = frozenset(
     "type mode provider decider stt status instant verdict skipped risk_backend backend result via what state action "
-    "task_id cmd_id run version platform speech_model".split()
+    "task_id cmd_id run version platform speech_model reason_code how".split()
 )
 COMMANDS = frozenset({"command", "line", "raw"})
 # Short fixed phrases, only in these events ("not addressed", "user input").
@@ -67,7 +67,8 @@ def error_code(text: str) -> str:
         return m.group(1)[:40]
     if m := _HTTP.search(text):
         return f"http_{m.group(1)}"
-    if m := _ERROR_CLASS.match(text):
+    # "Task failed: ConnectError: ..." names its class after a prefix.
+    if m := _ERROR_CLASS.search(text):
         return m.group(1)
     return "other"
 

@@ -167,6 +167,9 @@ public final class BuddyModel: ObservableObject {
     /// Who answered the confirmation pill; logged with every approval.
     public enum ConfirmSource: String, Sendable {
         case click, key
+        case voice  // "Freefall, yes" in hands-free
+        case cancel  // the pill's Cancel
+        case timeout  // the countdown ran out
         case accessibility = "accessibility action"
         case program  // Freefall itself: a time-out, a state change, a demo
     }
@@ -181,6 +184,9 @@ public final class BuddyModel: ObservableObject {
     var injectedReason: () -> String? = { BuddyModel.liveInjectedReason() }
     /// Local log lines (approvals and ignored approvals, with their source).
     public var onLog: ((String) -> Void)?
+    /// How a confirmation ended, for telemetry: answered, the source, and the
+    /// seconds it was up. `ignored` is an approval that did not count.
+    public var onAnswered: ((_ approved: Bool, _ source: ConfirmSource, _ seconds: Double, _ ignored: Bool) -> Void)?
 
     static func liveInjectedReason() -> String? {
         if let e = (NSApp as NSApplication?)?.currentEvent, InjectedInput.isOurs(e.cgEvent) {
@@ -208,11 +214,13 @@ public final class BuddyModel: ObservableObject {
         if approved {
             if let why = Self.approvalRefusal(sinceShown: clock() - c.start, injected: injectedReason()) {
                 onLog?("confirmation \(c.id): approval by \(source.rawValue) ignored: \(why)")
+                onAnswered?(true, source, clock() - c.start, true)
                 return
             }
             onLog?("confirmation \(c.id) approved (\(source.rawValue))")
         }
         confirm = nil
+        onAnswered?(approved, source, clock() - c.start, false)
         if !approved { cancelPreview() }  // declined or timed out: the previewed line will not run
         onConfirm?(c.id, approved)
         set(state: approved ? .working : .idle)
@@ -392,7 +400,7 @@ public final class BuddyModel: ObservableObject {
         }
         if let r = stateReset, t > r { stateReset = nil; set(state: .idle, text: "") }
         if let b = bubble, b.expired(at: t) { bubble = nil }
-        if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }  // time-out means no
+        if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false, source: .timeout) }  // time-out means no
         if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
         if let r = ripple, t - r.time > 0.6 { ripple = nil }

@@ -94,3 +94,17 @@ def test_report_hides_words_an_older_version_logged(tmp_path):
     d = report.build(tmp_path)
     assert SECRET not in json.dumps(d) + report.text(d)
     assert d["trouble"][0]["repeated"] == {"type": 3}
+
+
+def test_an_error_class_after_a_prefix_is_kept_and_a_reason_is_a_code():
+    from freefall.safety.gate import reason_code
+    from freefall.telemetry_filter import ContentFilter, error_code
+
+    assert error_code("Task failed: ConnectError: [Errno 8] api.example.test") == "ConnectError"
+    assert reason_code('target is button "Delete Q3 report"') == "risky_target"
+    assert reason_code('target is button "OK" in dialog "Delete it?"') == "risky_target_in_dialog"
+    assert reason_code("sends: cmd+return") == "sends"
+    assert reason_code("risk 0.81 >= 0.5") == "risk_score"
+    assert reason_code("something new") == "other" and reason_code("") == ""
+    kept = ContentFilter()({"type": "confirm", "reason_code": "risky_target", "command": 'click #4 "Delete Q3"', "how": "voice"})
+    assert kept["reason_code"] == "risky_target" and kept["command"] == "click" and "Delete" not in json.dumps(kept)

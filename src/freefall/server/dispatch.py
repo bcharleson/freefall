@@ -19,7 +19,7 @@ from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Co
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside, reason_code
 from ..tasks.routines import Recording
 
 
@@ -194,7 +194,16 @@ class WireGate(SafetyGate):
         finally:  # Stop cancels the wait: the next task must not find it open
             s.confirming = None
         if s.telemetry:  # the user's time, not Freefall's: the dispatch clock holds both
-            s.telemetry.event("confirm", ms=round((time.monotonic() - asked) * 1000), approved=approved is True)
+            s.telemetry.event(
+                "confirm",
+                ms=round((time.monotonic() - asked) * 1000),
+                approved=approved is True,
+                answered=approved is not None,  # None: the brain's own time limit ran out
+                command=cmd.raw,  # the filter keeps the verb (and a shortcut's keys) only
+                reason_code=reason_code(verdict.reason),
+                risk=verdict.risk,
+                backend=verdict.backend,
+            )
         await s.label("Working")
         return approved is True
 

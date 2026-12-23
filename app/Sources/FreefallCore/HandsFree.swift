@@ -28,6 +28,9 @@ public enum HandsFree {
     /// How a short "stop" is misheard. Taken only for a running task or right after the name.
     static let nearStops: Set<String> = ["stock", "stops", "stopped"]
 
+    /// "Freefall, yes" with a confirmation open. Never without the name.
+    static let approvals: Set<String> = ["yes", "yeah", "yep", "allow", "allow it", "approve", "approved", "do it", "go ahead", "ok", "okay"]
+
     /// Not requests on their own, but answers when Freefall has just asked something.
     static let answers: Set<String> = ["yes", "yeah", "no", "okay", "ok", "right"]
 
@@ -169,6 +172,15 @@ public struct WakeGate: Equatable {
     public func listening(now: Double) -> Bool { !needsWakeWord || awakeUntil(now: now) != nil }
 
     /// One finished sentence. `busy`: a task is running; `paused`: one is held.
+    /// Approves the open confirmation: the name and a yes, said by the user,
+    /// not Freefall's own voice. The no-name setting does not apply: a video's
+    /// "yes" must not let a risky step through.
+    public func approves(_ heard: String, now: Double) -> Bool {
+        guard let named = HandsFree.addressed(heard) else { return false }
+        return HandsFree.approvals.contains(HandsFree.normalized(named))
+            && !echo.repeats(HandsFree.normalized(heard), now: now)
+    }
+
     public mutating func hear(_ heard: String, busy: Bool, paused: Bool = false, now: Double) -> HandsFree.Action {
         let named = HandsFree.addressed(heard)
         let text = named ?? heard.trimmingCharacters(in: .whitespacesAndNewlines)

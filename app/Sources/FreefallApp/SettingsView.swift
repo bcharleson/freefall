@@ -195,6 +195,19 @@ struct SettingsView: View {
                     }.labelsHidden().frame(width: 140)
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
                         .onSubmit { state.modelTyped() }
+                    let picks = ModelChoice.suggestions(provider: state.provider)
+                    if !picks.isEmpty {
+                        Menu {
+                            ForEach(picks, id: \.model) { pick in
+                                Button("\(pick.model)  (\(pick.note))") {
+                                    state.model = pick.model
+                                    state.modelTyped()
+                                }
+                            }
+                        } label: { Image(systemName: "chevron.down") }
+                            .menuStyle(.borderlessButton).fixedSize()
+                            .accessibilityLabel("Suggested models")
+                    }
                 }
             }
             ModelPicksNote(provider: state.provider, model: state.model)

@@ -80,6 +80,9 @@ def _tasks(path: Path, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "clocks": [],
                 "tools": [],
                 "confirms": [],
+                "asked": [],  # (why, how it ended, verb)
+                "screens": [],  # (verb, changed)
+                "provider_errors": [],
                 "ttft": [],
                 "turn_ms": [],
                 "tokens": [0, 0],
@@ -102,12 +105,18 @@ def _tasks(path: Path, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             cur["tools"].append(_tool(e))
         elif kind == "confirm":
             cur["confirms"].append(e.get("ms") or 0)
+            ended = "approved" if e.get("approved") else "declined" if e.get("answered", True) else "no answer"
+            cur["asked"].append((str(e.get("reason_code") or "unknown"), ended, str(e.get("command") or "?").split(" ")[0]))
+        elif kind == "screen":
+            cur["screens"].append((str(e.get("command")).split(" ")[0], bool(e.get("changed"))))
         elif kind == "run_done":
             cur["status"] = str(e.get("status"))
             cur["error"] = e.get("error")
             cur["seconds"] = round(e.get("t", cur["start"]) - cur["start"], 1)
         elif kind in ("repeat_skipped", "rejected", "provider_error", "turn_retry", "interrupt", "done_check"):
             cur["notes"][kind] += 1
+            if kind == "provider_error":
+                cur["provider_errors"].append(str(e.get("error") or "other"))
     return tasks
 
 
@@ -197,6 +206,9 @@ def build(folder: str | Path, days: float = 7, now: float | None = None) -> dict
         for via in sorted({str(e.get("via")) for e in app if e["type"] == "mark"})
     }
     ends = [e for e in app if e["type"] == "mark" and e.get("what") == "end"]
+    asked = [a for t in tasks for a in t["asked"]]
+    screens = [s for t in tasks for s in t["screens"]]
+    unchanged = Counter(v for v, changed in screens if not changed)
     return {
         "folder": str(folder),
         "days": days,
@@ -218,12 +230,28 @@ def build(folder: str | Path, days: float = 7, now: float | None = None) -> dict
         "tools": _tools(calls),
         "safety_check_ms": _stat([c["check_ms"] for c in calls if isinstance(c["check_ms"], (int, float))]),
         "your_answer_ms": _stat([ms for t in tasks for ms in t["confirms"]]),
+        # Why steps asked, and how they ended; how the app's pill ended (you, voice, Cancel, countdown).
+        "confirmations": {
+            "why": dict(Counter(f"{why}: {ended}" for why, ended, _ in asked).most_common()),
+            "verbs": dict(Counter(v for _, _, v in asked).most_common()),
+            "pill": dict(Counter(f"{e.get('how')}{' (hands-free)' if e.get('hands_free') else ''}" for e in app if e["type"] == "confirm").most_common()),
+        },
+        # Actions after which the next screenshots showed nothing new.
+        "unchanged": {v: [unchanged[v], n] for v, n in Counter(v for v, _ in screens).most_common()},
+        "errors": dict(
+            Counter([str(t["error"]) for t in tasks if t["status"] == "error" and t.get("error")]
+                    + [f"provider {x}" for t in tasks for x in t["provider_errors"]]).most_common()
+        ),
         "requests_ms": marks,
         "no_reply": sum(not e.get("replied") for e in ends),
         "ended": len(ends),
         "hands_free": {
             "decisions": dict(Counter(f"{e.get('action')}: {e.get('why')}" for e in heard)),
             "end_of_speech_ms": _stat([e["wait_ms"] for e in heard if isinstance(e.get("wait_ms"), (int, float))]),
+            "words": _stat([e["words"] for e in heard if e.get("action") == "request" and isinstance(e.get("words"), int)]),
+            "during_a_task": sum(bool(e.get("task_running")) for e in heard if e.get("action") == "request"),
+            "speech_models": dict(Counter(str(e.get("speech_model")) for e in heard)),
+            "model_fallbacks": [e.get("error") for e in app if e["type"] == "speech_model_fallback"],
             "failures": [e.get("error") for e in app if e["type"] == "mic_failed"],
         },
         "trouble": sorted(trouble, key=lambda t: t["wall"] or 0, reverse=True),
@@ -248,6 +276,19 @@ def text(d: dict[str, Any]) -> str:
     out += ["", "Each step", head, _row("model's first token", d["model"]["first_token_ms"])]
     out += [_row(name, d["stages_ms"][k]) for k, name in STAGES.items()]
     out += [_row("safety check", d["safety_check_ms"]), _row("you answer a confirm", d["your_answer_ms"])]
+    c = d["confirmations"]
+    if c["why"] or c["pill"]:
+        out += ["", "Confirmations (why the step asked: how it ended)"]
+        out += [f"  {n:>4}  {k}" for k, n in c["why"].items()]
+        if c["verbs"]:
+            out.append("  steps: " + ", ".join(f"{k} {n}" for k, n in c["verbs"].items()))
+        if c["pill"]:
+            out.append("  pill: " + ", ".join(f"{k} {n}" for k, n in c["pill"].items()))
+    if d["unchanged"]:
+        out += ["", "Screen unchanged after (of all)"]
+        out += [f"  {v:<22}{bad:>5} of {n}" for v, (bad, n) in d["unchanged"].items()]
+    if d["errors"]:
+        out += ["", "Errors"] + [f"  {n:>4}  {k}" for k, n in d["errors"].items()]
     if d["models"]:
         out += ["", "Models, slowest first", f"  {'':<38}{'tasks':>6}{'done':>6}{'first token':>13}{'turn':>10}"]
         for m in d["models"]:
@@ -268,7 +309,12 @@ def text(d: dict[str, Any]) -> str:
     if h["decisions"] or h["failures"]:
         out += ["", "Hands-free"]
         out += [f"  {n:>4}  {k}" for k, n in sorted(h["decisions"].items(), key=lambda x: -x[1])]
-        out += [head, _row("waits for silence", h["end_of_speech_ms"])]
+        out += [head, _row("waits for silence", h["end_of_speech_ms"]), _row("words in a request", h["words"], "")]
+        if h["during_a_task"]:
+            out.append(f"  said while a task ran: {h['during_a_task']}")
+        if h["speech_models"]:
+            out.append("  speech model: " + ", ".join(f"{k} {n}" for k, n in h["speech_models"].items()))
+        out += [f"  full-size speech model fell back: {e}" for e in h["model_fallbacks"]]
         out += [f"  microphone failed: {e}" for e in h["failures"]]
     if d["trouble"]:
         out += ["", "Went wrong, newest first"]

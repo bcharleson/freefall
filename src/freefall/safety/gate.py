@@ -1817,12 +1817,48 @@ def plain_line(text: str) -> bool:
 
 @dataclass
 class Verdict:
+    """What the gate decided. `reason` can quote the screen ("target is button
+    'Delete Q3 report'"): logs take `reason_code(reason)` instead."""
+
     action: str  # allow | confirm | deny
     reason: str = ""
     risk: float | None = None  # normalized 0..1
     decision_ms: float | None = None
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
+
+
+# Why a step asked or was refused, as a fixed code for telemetry: the reason
+# itself can quote the screen. Checked in order; the first prefix wins.
+REASON_CODES = (
+    ("deletes:", "deletes"),
+    (CLOSE_REASON, "closes"),
+    ("sends:", "sends"),
+    (SYSTEM_REASON, "system_keys"),
+    (DEFENDER_REASON, "defender"),
+    ("starts another Freefall agent", "agent"),
+    (ESCAPED_REASON, "escape_codes"),
+    ("multiline text", "multiline"),
+    ("no usable risk score", "no_score"),
+    ("risk ", "risk_score"),
+    ("a key or mouse button is held", "held_input"),
+    ("the typed line is over", "long_text"),
+    ("the focused element is unknown", "unknown_focus"),
+    ("the focused element is", "return_may_send"),
+    ("target is", "risky_target"),
+    ("focuses ", "focus"),
+    ("one line into", "one_line"),
+)
+
+
+def reason_code(reason: str) -> str:
+    """A fixed code for `Verdict.reason`, never its words."""
+    if not reason:
+        return ""
+    for prefix, code in REASON_CODES:
+        if reason.startswith(prefix):
+            return code + ("_in_dialog" if code == "risky_target" and " in dialog " in reason else "")
+    return "other"
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:

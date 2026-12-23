@@ -200,7 +200,7 @@ final class AppState: ObservableObject {
                 return
             }
             defaults.set(countdown, forKey: "countdown")
-            session?.confirmCountdown = Double(countdown)
+            applyCountdown()
         }
     }
     /// The companion that flies to what Freefall works on: off, small or regular.
@@ -609,6 +609,12 @@ final class AppState: ObservableObject {
         eventLog = telemetryOn ? EventLog(folder: telemetryFolder) : nil
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
+        // How each confirmation ended: you, your voice, Cancel or the countdown.
+        overlay.model.onAnswered = { [weak self] approved, source, seconds, ignored in
+            self?.log("confirm", ["how": (ignored ? "ignored_" : "") + source.rawValue.replacingOccurrences(of: " ", with: "_"), "approved": approved,
+                                  "ms": Int(seconds * 1000), "hands_free": self?.handsFree.on ?? false,
+                                  "countdown_ms": Int((self?.confirmSeconds ?? 0) * 1000)])
+        }
     }
 
     /// macOS's own shortcut table and enabled keyboards (read-only preferences).
@@ -757,6 +763,11 @@ final class AppState: ObservableObject {
 
     /// The app Private mode shares, nil when none is picked.
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
+
+    /// How long a confirmation waits. Hands-free gets the longest: the user
+    /// may be away from the mouse, and says "Freefall, yes" instead.
+    var confirmSeconds: Double { handsFree.on ? 10 : Double(countdown) }
+    func applyCountdown() { session?.confirmCountdown = confirmSeconds }
 
     var menuBarActivity: MenuBarActivity {
         // "Paused" with no task to resume is what a Stop leaves: nothing is held.
@@ -1054,7 +1065,7 @@ final class AppState: ObservableObject {
         cfg.captureMode = captureMode
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
         cfg.confirmations = confirmRisky
-        cfg.confirmCountdown = Double(countdown)
+        cfg.confirmCountdown = confirmSeconds
         cfg.captureEnabled = disclosureAccepted
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
