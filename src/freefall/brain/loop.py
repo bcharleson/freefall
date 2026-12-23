@@ -120,6 +120,9 @@ REFUSED_STUCK = "every line was refused"
 # Turns a line that opens an app, tab or window runs in, with nothing else
 # done in between, before it is skipped: more only opens more of them.
 OPENER_TURNS = 2
+# Turns in a row that only scrolled before the planner is told so, and again
+# every so many. Never skipped: reading down a long page is real work.
+SCROLL_TURNS = 4
 _OPENS_NEW = re.compile(r"open\b|press\s+(?:cmd|command|ctrl|control)\+(?:shift\+)?[tn]$", re.IGNORECASE)
 
 
@@ -742,6 +745,7 @@ class Brain:
         # Lines that open something new -> turns they ran in, since the last
         # turn that did anything else (see _after_repeat).
         self._openers: dict[str, int] = {}
+        self._scroll_turns = 0  # turns in a row that only scrolled
         self._prev_done = False  # the last turn that acted also wrote done (and was refused)
         self._turn_typed = False  # this turn has a type line among its actions (type, write, type #N)
         self._turn_submits = False  # this turn's last typing was submitted with Return (an installer's "y")
@@ -2637,6 +2641,7 @@ class Brain:
                 self._openers[a] = self._openers.get(a, 0) + 1
         else:
             self._openers = {}
+        self._scroll_turns = self._scroll_turns + 1 if all(a.split(" ", 1)[0] == "scroll" for a in acts) else 0
         self._prev_done = done
         if len(self._repeat_blocked) == len(acts):
             result.status = "stuck"
@@ -2659,6 +2664,15 @@ class Brain:
                 "; ".join(again) + f" ran in {OPENER_TURNS} turns. Running it again only opens another one, "
                 "so it will be skipped. If the task is complete, reply with done alone. Otherwise do the next step."
             )
+        elif self._scroll_turns and self._scroll_turns % SCROLL_TURNS == 0:
+            # A scroll that moves the page is no repeat, so a planner that kept
+            # scrolling past its target used to run until max_turns.
+            self.feedback.append(
+                f"You only scrolled for {self._scroll_turns} turns. If what the task needs is on screen, act on it "
+                "now. Otherwise try another way: the app's search or find (cmd+f), a menu or a link. If it is not "
+                "there, reply with done and say so."
+            )
+            self._log("scroll_nudge", turns=self._scroll_turns)
         return False
 
     async def _replan_watch(self, request_t: float) -> None:

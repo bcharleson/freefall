@@ -170,3 +170,24 @@ def test_several_tabs_in_one_turn_are_fine():
     brain, _, _, _ = _live('press cmd+t\npress cmd+t\npress cmd+t\ndone "three tabs"\n', verify_done=False)
     _screen_moves_after_each_action(brain)
     assert asyncio.run(brain.run("open three tabs")).status == "done"
+
+
+def _nudges(provider):
+    return ["You only scrolled" in c["messages"][1].content for c in provider.calls]
+
+
+def test_a_planner_that_only_scrolls_is_told_to_act_or_try_another_way():
+    """Seen on a Mac: 12 scrolls that each moved the page, then max_turns."""
+    brain, provider, _, _ = _live([f"scroll 60 40 0 {n * 100}\n" for n in range(1, 10)] + ["click 5 5\n"], max_turns=10)
+    _screen_moves_after_each_action(brain)
+    assert asyncio.run(brain.run("open the pricing page")).status == "max_turns"  # told, never blocked
+    told = _nudges(provider)
+    assert not any(told[:4]) and told[4] and told[8]
+
+
+def test_scrolling_between_other_actions_is_not_nudged():
+    script = ["scroll 60 40 0 300\n", "scroll 60 40 0 400\n", "scroll 60 40 0 500\n", "click 10 10\n"] * 2
+    brain, provider, _, _ = _live(script, max_turns=8)
+    _screen_moves_after_each_action(brain)
+    asyncio.run(brain.run("read the page"))
+    assert not any(_nudges(provider))
