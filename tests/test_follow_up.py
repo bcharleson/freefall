@@ -176,3 +176,23 @@ def test_stop_cancels_every_waiting_follow_up(monkeypatch):
         assert all(t.cancelled() or t.done() for t in waiting) and not s.afters
 
     run(monkeypatch, scenario, ["wait"])
+
+
+def test_what_is_said_does_not_wait_for_idle_hands(monkeypatch):
+    """Upstream waits for idle after a takeover. Speech has no hands on the
+    keyboard, so a correction is planned for at once even while the user types."""
+
+    async def scenario(ws, s, planner):
+        await send(ws, "input.text.append", text="book the first one")
+        await command(ws, "click 4 6")
+        s.planning.user_idle = lambda: 0.0  # typing in another app all along
+        feed = asyncio.create_task(screens(ws))
+        await send(ws, "input.text.append", text="no, the second one", follow_up=True)
+        while not s.planning.steers:
+            await asyncio.sleep(0.01)
+        planner.go.set()
+        await command(ws, "click 40 60")
+        feed.cancel()
+        assert "The user interrupted" not in planner.asked[1]
+
+    run(monkeypatch, scenario, ["click 4 6", "wait", "click 9 9"], ["click 40 60", "wait"])

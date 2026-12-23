@@ -60,6 +60,8 @@ public final class BuddyModel: ObservableObject {
         public var start: Double
         public var pausedFor: Double = 0
         public var hoverStart: Double?
+        /// Only a click or a key approves it, never the voice.
+        public var byHand = false
         public func remaining(at time: Double) -> Double {
             let paused = pausedFor + (hoverStart.map { time - $0 } ?? 0)
             return max(0, total - (time - start - paused))
@@ -201,8 +203,8 @@ public final class BuddyModel: ObservableObject {
         return injected
     }
 
-    public func requestConfirm(id: String, summary: String, countdown: Double) {
-        confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock())
+    public func requestConfirm(id: String, summary: String, countdown: Double, byHand: Bool = false) {
+        confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock(), byHand: byHand)
         set(state: .waiting, text: "Waiting for you")
         Announcer.shared.announce("Freefall wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
     }
@@ -212,7 +214,10 @@ public final class BuddyModel: ObservableObject {
     public func answerConfirm(_ approved: Bool, source: ConfirmSource = .program) {
         guard let c = confirm else { return }
         if approved {
-            if let why = Self.approvalRefusal(sinceShown: clock() - c.start, injected: injectedReason()) {
+            let byHand = c.byHand && source == .voice
+            if byHand { set(state: .waiting, text: "This one needs a click") }
+            if let why = byHand ? "it needs a click or a key"
+                : Self.approvalRefusal(sinceShown: clock() - c.start, injected: injectedReason()) {
                 onLog?("confirmation \(c.id): approval by \(source.rawValue) ignored: \(why)")
                 onAnswered?(true, source, clock() - c.start, true)
                 return

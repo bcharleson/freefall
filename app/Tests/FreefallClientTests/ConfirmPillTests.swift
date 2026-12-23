@@ -56,6 +56,22 @@ import FreefallCore
         }
     }
 
+    /// A password, a payment, a signature or a second send: anyone in the room,
+    /// or a video, can say yes.
+    @Test func aSpokenYesDoesNotApproveWhatNeedsAHand() {
+        let (m, b) = model()
+        m.requestConfirm(id: "c2", summary: "Press Pay", countdown: 10, byHand: true)
+        b.t = 105
+        m.answerConfirm(true, source: .voice)
+        #expect(m.confirm?.id == "c2" && b.answers.isEmpty)
+        m.answerConfirm(true, source: .click)
+        #expect(b.answers.count == 1 && b.answers[0] == ("c2", true))
+        m.requestConfirm(id: "c3", summary: "Press Send", countdown: 10)
+        b.t = 110
+        m.answerConfirm(true, source: .voice)
+        #expect(b.answers.count == 2 && b.answers[1] == ("c3", true))
+    }
+
     @Test func everyApprovalIsLoggedWithItsSource() {
         for (source, words) in [(BuddyModel.ConfirmSource.click, "click"), (.key, "key"),
                                 (.accessibility, "accessibility action")] {

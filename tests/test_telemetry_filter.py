@@ -105,6 +105,10 @@ def test_an_error_class_after_a_prefix_is_kept_and_a_reason_is_a_code():
     assert reason_code('target is button "OK" in dialog "Delete it?"') == "risky_target_in_dialog"
     assert reason_code("sends: cmd+return") == "sends"
     assert reason_code("risk 0.81 >= 0.5") == "risk_score"
+    assert reason_code("sends again: a message was already sent in turn 2 of this task") == "sends_again"
+    assert reason_code('always asks: payment: button "Pay Ann 40"') == "payment"
+    assert reason_code("always asks: credentials: the focused field is a password field, or could not be read") == "credentials"
+    assert reason_code("always asks: the element table for this frame could not be read") == "unread_target"
     assert reason_code("something new") == "other" and reason_code("") == ""
     kept = ContentFilter()({"type": "confirm", "reason_code": "risky_target", "command": 'click #4 "Delete Q3"', "how": "voice"})
     assert kept["reason_code"] == "risky_target" and kept["command"] == "click" and "Delete" not in json.dumps(kept)
